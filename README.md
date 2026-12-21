@@ -21,8 +21,15 @@ Pure browser me chalti hai — koi server ya build step nahi chahiye.
 6. **App install:** Chrome menu (⋮) → *Install app / Add to Home screen*, ya website ke Settings me **App install karo** button. iPhone par Safari → Share → *Add to Home Screen*.
 7. Website kholo → **Settings** me apni **Anthropic API key** daalo → Save. Bas, shuru!
 
+## Free me chalana: Google Gemini
+1. https://aistudio.google.com/apikey kholo, Google account se login karke **Create API key** dabao aur key copy karo.
+2. Kishan 2.0 → ⚙ **Settings** → **AI provider: Gemini (Google)** chuno → key paste karo → **Save**.
+3. Model me `gemini-3.6-flash` pehle se bhara hai. Agar "model nahi mila" ya quota error aaye to AI Studio me dekho kaun sa model free tier me hai aur uska naam daal do.
+- Free tier me limits kam hoti hain, aur Google free tier ka content apne products sudharne me use kar sakta hai. Private ya sensitive baatein mat likho.
+- Claude aur Gemini dono ki keys alag save rehti hain, jab chaho provider badal sakte ho.
+
 ## Zaroori baatein
-- **API key alag se chahiye.** Claude.ai ka subscription API key nahi hota. Key `console.anthropic.com` se banti hai aur usme alag se credit lagta hai.
+- **Claude chahiye to API key alag se chahiye.** Claude.ai ka subscription API key nahi hota. Key `console.anthropic.com` se banti hai aur usme alag se credit lagta hai. Free option ke liye upar Gemini wala hissa dekho.
 - API key sirf aapke browser ke `localStorage` me rehti hai. Code ya GitHub repo me kabhi key mat likho.
 - Passcode ek halka lock hai. Apna device bhi lock rakho. Repo public ho to bhi kisi ke paas aapki key ya chats nahi hongi, kyunki wo har browser me alag save hote hain.
 - Agar kisi aur device par use karna hai to wahan bhi Settings me key daalni hogi.

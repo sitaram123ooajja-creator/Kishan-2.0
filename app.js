@@ -4,6 +4,7 @@
 
   var API_URL = 'https://api.anthropic.com/v1/messages';
   var API_VERSION = '2023-06-01';
+  var GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta/models/';
   var KEYS = {
     chats: 'kishan2.chats.v1',
     settings: 'kishan2.settings.v1',
@@ -11,8 +12,11 @@
     current: 'kishan2.current.v1'
   };
   var DEFAULTS = {
+    provider: 'anthropic',
     apiKey: '',
     model: 'claude-sonnet-5-5',
+    geminiKey: '',
+    geminiModel: 'gemini-3.6-flash',
     maxTokens: 8192,
     system: '',
     name: 'Kishan',
@@ -82,6 +86,12 @@
     composer: $('composer'), chatTitle: $('chatTitle'), modelBadge: $('modelBadge'),
     toast: $('toast'), settings: $('settings'), lock: $('lock')
   };
+
+  function isGemini() { return settings.provider === 'gemini'; }
+  function activeKey() { return ((isGemini() ? settings.geminiKey : settings.apiKey) || '').trim(); }
+  function activeModel() {
+    return ((isGemini() ? settings.geminiModel : settings.model) || '').trim() || (isGemini() ? DEFAULTS.geminiModel : DEFAULTS.model);
+  }
 
   function cur() {
     for (var i = 0; i < chats.length; i++) if (chats[i].id === currentId) return chats[i];
@@ -192,7 +202,7 @@
       chips.appendChild(b);
     });
     box.appendChild(chips);
-    if (!settings.apiKey) {
+    if (!activeKey()) {
       var n = el('div', 'notice');
       n.appendChild(document.createTextNode('Shuru karne se pehle '));
       var b2 = el('button', 'link-btn', 'Settings');
@@ -201,7 +211,7 @@
       b2.style.fontSize = 'inherit';
       b2.style.color = 'var(--accent)';
       n.appendChild(b2);
-      n.appendChild(document.createTextNode(' me apni Anthropic API key daalo.'));
+      n.appendChild(document.createTextNode(isGemini() ? ' me apni Gemini API key daalo.' : ' me apni Anthropic API key daalo.'));
       box.appendChild(n);
     }
     return box;
@@ -263,7 +273,7 @@
     els.messages.textContent = '';
     els.chatTitle.textContent = chat ? chat.title : 'Naya chat';
     document.title = chat ? chat.title + ' · Kishan 2.0' : 'Kishan 2.0';
-    els.modelBadge.textContent = settings.model || DEFAULTS.model;
+    els.modelBadge.textContent = activeModel();
     if (!chat || !chat.messages.length) {
       els.messages.appendChild(emptyState());
     } else {
@@ -408,10 +418,13 @@
       var detail = e.message ? ' (' + e.message + ')' : '';
       switch (e.status) {
         case 401: return { text: 'API key galat ya expire hai. Settings me sahi key daalo.' + detail, needSettings: true };
+        case 400:
+          if (/api key|api_key/i.test(e.message || '')) return { text: 'API key galat hai. Settings me sahi key daalo.' + detail, needSettings: true };
+          return { text: (e.message || 'Request fail ho gayi') + ' (code 400)', needSettings: true };
         case 403: return { text: 'Is key ko ye request allowed nahi hai.' + detail, needSettings: true };
         case 404: return { text: 'Model "' + model + '" nahi mila. Settings me model ka naam check karo.' + detail, needSettings: true };
         case 413: return { text: 'Chat bahut lamba ho gaya hai. Naya chat shuru karo.' + detail };
-        case 429: return { text: 'Rate limit ya usage limit lag gayi — thodi der baad dobara koshish karo.' + detail, canRetry: true };
+        case 429: return { text: 'Rate limit ya usage limit lag gayi (free tier me limits kam hoti hain) — thodi der baad dobara koshish karo.' + detail, canRetry: true };
         case 529: return { text: 'Anthropic ke server abhi busy hain — dobara koshish karo.' + detail, canRetry: true };
         default:
           if (e.status >= 500) return { text: 'Server side problem aayi — dobara koshish karo.' + detail, canRetry: true };
@@ -428,9 +441,10 @@
     var chat = cur();
     if (!chat || busy) return Promise.resolve();
 
-    var key = (settings.apiKey || '').trim();
+    var gem = isGemini();
+    var key = activeKey();
     if (!key) {
-      errorState = { text: 'Pehle Settings me apni Anthropic API key daalo.', needSettings: true };
+      errorState = { text: 'Pehle Settings me apni ' + (gem ? 'Gemini' : 'Anthropic') + ' API key daalo.', needSettings: true };
       renderMessages();
       return Promise.resolve();
     }
@@ -440,11 +454,39 @@
       return Promise.resolve();
     }
 
-    var model = (settings.model || '').trim() || DEFAULTS.model;
+    var model = activeModel();
     var system = (settings.system || '').trim() || defaultSystem(settings.name || 'Kishan');
     var history = chat.messages
       .filter(function (m) { return m.content && m.content.trim(); })
       .map(function (m) { return { role: m.role, content: m.content }; });
+    var maxTok = Number(settings.maxTokens) || DEFAULTS.maxTokens;
+
+    var url, headers, payload;
+    if (gem) {
+      var merged = [];
+      history.forEach(function (m) {
+        var role = m.role === 'assistant' ? 'model' : 'user';
+        var last = merged[merged.length - 1];
+        if (last && last.role === role) last.parts[0].text += '\n\n' + m.content;
+        else merged.push({ role: role, parts: [{ text: m.content }] });
+      });
+      url = GEMINI_BASE + encodeURIComponent(model) + ':streamGenerateContent?alt=sse';
+      headers = { 'content-type': 'application/json', 'x-goog-api-key': key };
+      payload = {
+        systemInstruction: { parts: [{ text: system }] },
+        contents: merged,
+        generationConfig: { maxOutputTokens: maxTok }
+      };
+    } else {
+      url = API_URL;
+      headers = {
+        'content-type': 'application/json',
+        'x-api-key': key,
+        'anthropic-version': API_VERSION,
+        'anthropic-dangerous-direct-browser-access': 'true'
+      };
+      payload = { model: model, max_tokens: maxTok, system: system, messages: history, stream: true };
+    }
 
     var reply = { role: 'assistant', content: '' };
     chat.messages.push(reply);
@@ -470,6 +512,7 @@
     }
 
     var stopReason = null;
+    var lastFinish = null;
     function handleEvent(block) {
       var dataLines = [];
       block.split('\n').forEach(function (l) {
@@ -478,6 +521,25 @@
       if (!dataLines.length) return;
       var data;
       try { data = JSON.parse(dataLines.join('\n')); } catch (e) { return; }
+      if (gem) {
+        if (data.error) throw ApiError(data.error.message || 'Stream error', data.error.code || 500);
+        if (data.promptFeedback && data.promptFeedback.blockReason) {
+          throw ApiError('Gemini ne request block ki (' + data.promptFeedback.blockReason + ').', 400);
+        }
+        var cand = data.candidates && data.candidates[0];
+        if (cand) {
+          var parts = (cand.content && cand.content.parts) || [];
+          parts.forEach(function (p) {
+            if (p && typeof p.text === 'string' && !p.thought) reply.content += p.text;
+          });
+          if (parts.length) paint();
+          if (cand.finishReason) {
+            lastFinish = cand.finishReason;
+            stopReason = cand.finishReason === 'MAX_TOKENS' ? 'max_tokens' : String(cand.finishReason).toLowerCase();
+          }
+        }
+        return;
+      }
       if (data.type === 'content_block_delta' && data.delta && data.delta.type === 'text_delta') {
         reply.content += data.delta.text || '';
         paint();
@@ -489,22 +551,11 @@
       }
     }
 
-    return fetch(API_URL, {
+    return fetch(url, {
       method: 'POST',
       signal: controller.signal,
-      headers: {
-        'content-type': 'application/json',
-        'x-api-key': key,
-        'anthropic-version': API_VERSION,
-        'anthropic-dangerous-direct-browser-access': 'true'
-      },
-      body: JSON.stringify({
-        model: model,
-        max_tokens: Number(settings.maxTokens) || DEFAULTS.maxTokens,
-        system: system,
-        messages: history,
-        stream: true
-      })
+      headers: headers,
+      body: JSON.stringify(payload)
     }).then(function (res) {
       if (!res.ok) {
         return res.text().then(function (t) {
@@ -544,7 +595,7 @@
       if (!reply.content.trim()) {
         var k = chat.messages.indexOf(reply);
         if (k !== -1) chat.messages.splice(k, 1);
-        if (myGen === gen && !errorState && stopReason !== null) errorState = { text: 'Model ne khaali jawab diya. Dobara koshish karo.', canRetry: true };
+        if (myGen === gen && !errorState && stopReason !== null) errorState = { text: 'Model ne khaali jawab diya' + (lastFinish && lastFinish !== 'STOP' ? ' (reason: ' + lastFinish + ')' : '') + '. Dobara koshish karo.', canRetry: true };
       } else if (stopReason === 'max_tokens') {
         toast('Jawab length limit par ruk gaya — "continue" likho ya Settings me limit badhao.');
       }
@@ -567,10 +618,16 @@
   }
 
   function openSettings() {
+    $('fProvider').value = isGemini() ? 'gemini' : 'anthropic';
     $('fKey').value = settings.apiKey || '';
     $('fKey').type = 'password';
+    $('fGKey').value = settings.geminiKey || '';
+    $('fGKey').type = 'password';
     $('toggleKey').textContent = 'Dikhao';
+    $('toggleGKey').textContent = 'Dikhao';
     $('fModel').value = settings.model || '';
+    $('fGModel').value = settings.geminiModel || '';
+    syncProviderUI();
     $('fMax').value = settings.maxTokens || DEFAULTS.maxTokens;
     $('fName').value = settings.name || '';
     $('fSystem').value = settings.system || '';
@@ -589,12 +646,21 @@
     if (els.settings.close) els.settings.close(); else els.settings.removeAttribute('open');
   }
 
+  function syncProviderUI() {
+    var g = $('fProvider').value === 'gemini';
+    $('anthropicBox').hidden = g;
+    $('geminiBox').hidden = !g;
+  }
+
   function saveSettings() {
     var max = parseInt($('fMax').value, 10);
     if (!isFinite(max)) max = DEFAULTS.maxTokens;
     max = Math.max(256, Math.min(64000, max));
+    settings.provider = $('fProvider').value === 'gemini' ? 'gemini' : 'anthropic';
     settings.apiKey = $('fKey').value.trim();
     settings.model = $('fModel').value.trim() || DEFAULTS.model;
+    settings.geminiKey = $('fGKey').value.trim();
+    settings.geminiModel = $('fGModel').value.trim() || DEFAULTS.geminiModel;
     settings.maxTokens = max;
     settings.name = $('fName').value.trim() || DEFAULTS.name;
     settings.system = $('fSystem').value.trim();
@@ -704,6 +770,13 @@
   $('settingsCancel').addEventListener('click', closeSettings);
   $('settingsForm').addEventListener('submit', function (e) { e.preventDefault(); saveSettings(); });
   els.settings.addEventListener('click', function (e) { if (e.target === els.settings) closeSettings(); });
+  $('fProvider').addEventListener('change', syncProviderUI);
+  $('toggleGKey').addEventListener('click', function () {
+    var f = $('fGKey');
+    var show = f.type === 'password';
+    f.type = show ? 'text' : 'password';
+    $('toggleGKey').textContent = show ? 'Chhupao' : 'Dikhao';
+  });
   $('toggleKey').addEventListener('click', function () {
     var f = $('fKey');
     var show = f.type === 'password';

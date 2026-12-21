@@ -90,23 +90,53 @@
         <section>
           <h3>AI connection</h3>
           <label class="field">
-            <span>Anthropic API key</span>
-            <div class="row">
-              <input id="fKey" type="password" placeholder="sk-ant-..." autocomplete="off" spellcheck="false">
-              <button id="toggleKey" class="btn" type="button">Dikhao</button>
-            </div>
-            <small>Key sirf is browser me save hoti hai (localStorage). Kahin upload nahi hoti. Key <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener noreferrer">console.anthropic.com</a> se milti hai.</small>
+            <span>AI provider</span>
+            <select id="fProvider">
+              <option value="anthropic">Claude (Anthropic) — paid API key</option>
+              <option value="gemini">Gemini (Google) — free tier available</option>
+            </select>
           </label>
-          <label class="field">
-            <span>Model</span>
-            <input id="fModel" list="modelList" placeholder="claude-sonnet-5-5" autocomplete="off" spellcheck="false">
-            <datalist id="modelList">
-              <option value="claude-sonnet-5-5"></option>
-              <option value="claude-opus-5-5"></option>
-              <option value="claude-haiku-5-5"></option>
-              <option value="claude-fable-5-2"></option>
-            </datalist>
-          </label>
+
+          <div id="anthropicBox">
+            <label class="field">
+              <span>Anthropic API key</span>
+              <div class="row">
+                <input id="fKey" type="password" placeholder="sk-ant-..." autocomplete="off" spellcheck="false">
+                <button id="toggleKey" class="btn" type="button">Dikhao</button>
+              </div>
+              <small>Key sirf is browser me save hoti hai (localStorage). Key <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener noreferrer">console.anthropic.com</a> se milti hai (credits chahiye).</small>
+            </label>
+            <label class="field">
+              <span>Claude model</span>
+              <input id="fModel" list="modelList" placeholder="claude-sonnet-5-5" autocomplete="off" spellcheck="false">
+              <datalist id="modelList">
+                <option value="claude-sonnet-5-5"></option>
+                <option value="claude-opus-5-5"></option>
+                <option value="claude-haiku-5-5"></option>
+                <option value="claude-fable-5-2"></option>
+              </datalist>
+            </label>
+          </div>
+
+          <div id="geminiBox" hidden>
+            <label class="field">
+              <span>Gemini API key</span>
+              <div class="row">
+                <input id="fGKey" type="password" placeholder="AIza..." autocomplete="off" spellcheck="false">
+                <button id="toggleGKey" class="btn" type="button">Dikhao</button>
+              </div>
+              <small>Free key <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">aistudio.google.com/apikey</a> se banti hai. Free tier me limits kam hoti hain, aur Google free tier ka content apne products sudharne me use kar sakta hai — private ya sensitive baatein mat likhna.</small>
+            </label>
+            <label class="field">
+              <span>Gemini model</span>
+              <input id="fGModel" list="gModelList" placeholder="gemini-3.6-flash" autocomplete="off" spellcheck="false">
+              <datalist id="gModelList">
+                <option value="gemini-3.6-flash"></option>
+                <option value="gemini-3.7-flash"></option>
+              </datalist>
+              <small>Agar "model nahi mila" ya quota error aaye to Google AI Studio me dekho kaun sa model free tier me hai aur uska naam yahan daalo.</small>
+            </label>
+          </div>
           <label class="field">
             <span>Max jawab length (tokens)</span>
             <input id="fMax" type="number" min="256" max="64000" step="256">
