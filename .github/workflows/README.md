@@ -1,0 +1,32 @@
+# Kishan 2.0
+
+Sirf Kishan ke liye bana personal AI chat website (Claude se inspired design).
+Pure browser me chalti hai — koi server ya build step nahi chahiye.
+
+## Features
+- Live streaming jawab, Stop / Dobara (regenerate) / Copy
+- Code blocks (copy button), lists, tables, links ka sahi formatting
+- Chats history browser me save, rename, delete, JSON export
+- Passcode lock (sirf mere liye), light / dark / auto theme
+- Hindi, Hinglish aur English — AI usi bhasha me jawab deta hai jisme aap likho
+- Mobile aur desktop dono par
+
+## GitHub Pages par chalane ke steps
+1. Zip ko **extract** karo (GitHub zip ko khud khol nahi sakta).
+2. GitHub par naya repository banao (jaise `kishan-2-0`).
+3. **Add file → Upload files** par jao aur extract hui **saari files** (`index.html`, `style.css`, `app.js`, `md.js`, `.nojekyll`, `README.md`) drag-drop karke **Commit** karo.
+4. Repo me **Settings → Pages** kholo. **Source: Deploy from a branch**, **Branch: main** aur **/(root)** chuno, phir **Save**.
+5. 1–2 minute baad aapka link `https://<username>.github.io/<repo-naam>/` ban jayega.
+6. Website kholo → **Settings** me apni **Anthropic API key** daalo → Save. Bas, shuru!
+
+## Zaroori baatein
+- **API key alag se chahiye.** Claude.ai ka subscription API key nahi hota. Key `console.anthropic.com` se banti hai aur usme alag se credit lagta hai.
+- API key sirf aapke browser ke `localStorage` me rehti hai. Code ya GitHub repo me kabhi key mat likho.
+- Passcode ek halka lock hai. Apna device bhi lock rakho. Repo public ho to bhi kisi ke paas aapki key ya chats nahi hongi, kyunki wo har browser me alag save hote hain.
+- Agar kisi aur device par use karna hai to wahan bhi Settings me key daalni hogi.
+
+## Local me chalana (optional)
+```
+python3 -m http.server 8000
+```
+phir `http://localhost:8000` kholo.
