@@ -17,6 +17,19 @@
     model: 'claude-sonnet-5-5',
     geminiKey: '',
     geminiModel: 'gemini-3.6-flash',
+    mode: 'accurate',
+    fastModel: 'claude-haiku-5-5',
+    geminiFastModel: 'gemini-3.6-flash',
+    ttsEngine: 'browser',
+    ttsVoice: '',
+    ttsRate: 1,
+    ttsPitch: 1,
+    autoSpeak: false,
+    voiceLang: 'hi-IN',
+    micAutoSend: false,
+    elKey: '',
+    elVoiceId: '',
+    elModel: 'eleven_multilingual_v2',
     maxTokens: 8192,
     system: '',
     name: 'Kishan',
@@ -28,8 +41,12 @@
       'You are Kishan 2.0, a personal AI assistant that belongs only to ' + name + '. ' +
       'Do exactly what ' + name + ' asks, carefully and completely, without unnecessary lecturing, hedging or filler. ' +
       'Always reply in the same language and script ' + name + ' writes in (Hindi, Hinglish, English, etc.). ' +
-      'Be direct, warm, accurate and practical. If a request is truly ambiguous, make a sensible assumption and say so, ' +
-      'or ask one short question. When you write code, give complete working code.'
+      'Be direct, warm and practical. Accuracy comes first: never invent facts, numbers, quotes, citations or links; ' +
+      'if you are unsure, or the information may be outdated, say so plainly instead of guessing. ' +
+      'If a request is truly ambiguous, make a sensible assumption and say so, or ask one short question. ' +
+      'When you write code, give complete working code. ' +
+      'For poems, songs and other creative writing, write original, polished work with natural rhythm and imagery in the language asked. ' +
+      'Because answers may be read aloud, avoid decorative symbols and keep sentences easy to speak.'
     );
   }
 
@@ -62,6 +79,8 @@
     copy: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>',
     redo: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>',
     edit: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>',
+    speak: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg>',
+    mute: '<svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2.5"/></svg>',
     trash: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>'
   };
 
@@ -79,6 +98,7 @@
   var errorState = null;     // { text, canRetry }
   var streamEl = null;       // element being streamed into
   var stick = true;          // auto-scroll while user is at bottom
+  var animFrom = null;       // index from which new messages animate in
 
   var els = {
     app: $('app'), sidebar: $('sidebar'), scrim: $('scrim'), chatList: $('chatList'),
@@ -89,8 +109,15 @@
 
   function isGemini() { return settings.provider === 'gemini'; }
   function activeKey() { return ((isGemini() ? settings.geminiKey : settings.apiKey) || '').trim(); }
+  function isFast() { return settings.mode === 'fast'; }
   function activeModel() {
-    return ((isGemini() ? settings.geminiModel : settings.model) || '').trim() || (isGemini() ? DEFAULTS.geminiModel : DEFAULTS.model);
+    var m;
+    if (isGemini()) m = isFast() ? settings.geminiFastModel : settings.geminiModel;
+    else m = isFast() ? settings.fastModel : settings.model;
+    m = (m || '').trim();
+    if (m) return m;
+    if (isGemini()) return isFast() ? DEFAULTS.geminiFastModel : DEFAULTS.geminiModel;
+    return isFast() ? DEFAULTS.fastModel : DEFAULTS.model;
   }
 
   function cur() {
@@ -227,7 +254,7 @@
   }
 
   function messageNode(m, i, isLast) {
-    var wrap = el('div', 'msg ' + m.role);
+    var wrap = el('div', 'msg ' + m.role + (animFrom != null && i >= animFrom ? ' enter' : ''));
     var isAssistant = m.role === 'assistant';
     if (isAssistant) wrap.appendChild(el('div', 'avatar', 'K'));
     var body = el('div', 'msg-body');
@@ -236,7 +263,7 @@
     if (isAssistant) {
       if (!m.content && streaming) content.innerHTML = '<span class="typing" aria-label="Soch raha hai"><i></i><i></i><i></i></span>';
       else content.innerHTML = KMD.render(m.content);
-      if (streaming) streamEl = content;
+      if (streaming) { streamEl = content; content.classList.add('streaming'); }
     } else {
       content.textContent = m.content;
     }
@@ -244,6 +271,10 @@
     if (!streaming && m.content) {
       var acts = el('div', 'msg-actions');
       acts.appendChild(actionBtn('Copy', ICONS.copy, 'copy', i));
+      if (isAssistant && speechAvailable()) {
+        var sp = speakingNow(i);
+        acts.appendChild(actionBtn(sp ? 'Roko' : 'Suno', sp ? ICONS.mute : ICONS.speak, 'speak', i));
+      }
       if (isAssistant && isLast && !busy) acts.appendChild(actionBtn('Dobara', ICONS.redo, 'regen', i));
       body.appendChild(acts);
     }
@@ -279,6 +310,7 @@
     } else {
       var last = chat.messages.length - 1;
       chat.messages.forEach(function (m, i) { els.messages.appendChild(messageNode(m, i, i === last)); });
+      animFrom = null;
       if (errorState) els.messages.appendChild(errorNode());
     }
     if (!keepScroll) { stick = true; scrollBottom(); }
@@ -317,6 +349,7 @@
   }
 
   function newChat() {
+    stopSpeak();
     if (busy) detach();
     currentId = null;
     errorState = null;
@@ -329,6 +362,7 @@
 
   function openChat(id) {
     if (id === currentId) { closeSidebar(); return; }
+    stopSpeak();
     if (busy) detach();
     currentId = id;
     errorState = null;
@@ -371,7 +405,9 @@
       chats.push(chat);
       currentId = chat.id;
     }
+    stopSpeak();
     chat.messages.push({ role: 'user', content: text });
+    animFrom = chat.messages.length - 1;
     chat.updated = Date.now();
     errorState = null;
     persist();
@@ -460,6 +496,10 @@
       .filter(function (m) { return m.content && m.content.trim(); })
       .map(function (m) { return { role: m.role, content: m.content }; });
     var maxTok = Number(settings.maxTokens) || DEFAULTS.maxTokens;
+    if (isFast()) maxTok = Math.min(maxTok, 4096);
+    system += isFast()
+      ? '\n\nMode: FAST. Answer quickly and concisely. Lead with the answer, skip long preambles.'
+      : '\n\nMode: ACCURATE. Think carefully before answering, double-check facts and calculations, and clearly flag anything you are not sure about.';
 
     var url, headers, payload;
     if (gem) {
@@ -490,6 +530,7 @@
 
     var reply = { role: 'assistant', content: '' };
     chat.messages.push(reply);
+    if (animFrom == null) animFrom = chat.messages.length - 1;
     busy = true;
     var myGen = ++gen;
     errorState = null;
@@ -605,6 +646,10 @@
       updateSendBtn();
       if (myGen === gen && cur() === chat) renderMessages(true);
       scrollBottom();
+      if (settings.autoSpeak && myGen === gen && cur() === chat && !errorState && reply.content.trim()) {
+        var ri = chat.messages.indexOf(reply);
+        if (ri !== -1) speakMessage(chat, ri);
+      }
     });
   }
 
@@ -634,6 +679,20 @@
     $('fSystem').placeholder = defaultSystem(settings.name || 'Kishan');
     $('fTheme').value = settings.theme || 'auto';
     $('fPass').value = '';
+    $('fFastModel').value = settings.fastModel || '';
+    $('fGFastModel').value = settings.geminiFastModel || '';
+    $('fEngine').value = settings.ttsEngine === 'elevenlabs' ? 'elevenlabs' : 'browser';
+    $('fVLang').value = settings.voiceLang || 'hi-IN';
+    fillVoices();
+    $('fRate').value = settings.ttsRate || 1;
+    $('fPitch').value = settings.ttsPitch || 1;
+    $('fAuto').checked = !!settings.autoSpeak;
+    $('fMicSend').checked = !!settings.micAutoSend;
+    $('fElKey').value = settings.elKey || '';
+    $('fElKey').type = 'password';
+    $('fElVoice').value = settings.elVoiceId || '';
+    $('fElModel').value = settings.elModel || '';
+    syncVoiceUI();
     refreshPassState();
     refreshInstallUI();
     closeSidebar();
@@ -643,6 +702,7 @@
     }
   }
   function closeSettings() {
+    if (tts.active === null) stopSpeak();
     if (els.settings.close) els.settings.close(); else els.settings.removeAttribute('open');
   }
 
@@ -661,12 +721,25 @@
     settings.model = $('fModel').value.trim() || DEFAULTS.model;
     settings.geminiKey = $('fGKey').value.trim();
     settings.geminiModel = $('fGModel').value.trim() || DEFAULTS.geminiModel;
+    settings.fastModel = $('fFastModel').value.trim() || DEFAULTS.fastModel;
+    settings.geminiFastModel = $('fGFastModel').value.trim() || DEFAULTS.geminiFastModel;
+    settings.ttsEngine = $('fEngine').value === 'elevenlabs' ? 'elevenlabs' : 'browser';
+    settings.voiceLang = $('fVLang').value || 'hi-IN';
+    settings.ttsVoice = $('fVoice').value || '';
+    settings.ttsRate = Math.max(0.5, Math.min(2, Number($('fRate').value) || 1));
+    settings.ttsPitch = Math.max(0.5, Math.min(2, Number($('fPitch').value) || 1));
+    settings.autoSpeak = $('fAuto').checked;
+    settings.micAutoSend = $('fMicSend').checked;
+    settings.elKey = $('fElKey').value.trim();
+    settings.elVoiceId = $('fElVoice').value.trim();
+    settings.elModel = $('fElModel').value.trim() || DEFAULTS.elModel;
     settings.maxTokens = max;
     settings.name = $('fName').value.trim() || DEFAULTS.name;
     settings.system = $('fSystem').value.trim();
     settings.theme = $('fTheme').value;
     persistSettings();
     applyTheme();
+    renderMode();
     renderMessages(true);
     closeSettings();
     toast('Settings save ho gayi ✓');
@@ -753,6 +826,13 @@
     if (act === 'settings') { openSettings(); return; }
     if (act === 'retry') { generate(); return; }
     if (act === 'regen') { regenerate(); return; }
+    if (act === 'speak') {
+      var sc = cur();
+      var si = Number(btn.dataset.i);
+      if (!sc) return;
+      if (speakingNow(si)) stopSpeak(); else speakMessage(sc, si);
+      return;
+    }
     if (act === 'copy') {
       var chat = cur();
       var m = chat && chat.messages[Number(btn.dataset.i)];
@@ -771,6 +851,16 @@
   $('settingsForm').addEventListener('submit', function (e) { e.preventDefault(); saveSettings(); });
   els.settings.addEventListener('click', function (e) { if (e.target === els.settings) closeSettings(); });
   $('fProvider').addEventListener('change', syncProviderUI);
+  $('fEngine').addEventListener('change', syncVoiceUI);
+  $('fRate').addEventListener('input', syncVoiceUI);
+  $('fPitch').addEventListener('input', syncVoiceUI);
+  $('testVoice').addEventListener('click', testVoice);
+  $('toggleElKey').addEventListener('click', function () {
+    var f = $('fElKey');
+    var show = f.type === 'password';
+    f.type = show ? 'text' : 'password';
+    $('toggleElKey').textContent = show ? 'Chhupao' : 'Dikhao';
+  });
   $('toggleGKey').addEventListener('click', function () {
     var f = $('fGKey');
     var show = f.type === 'password';
@@ -858,7 +948,7 @@
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape' && els.sidebar.classList.contains('open')) closeSidebar();
   });
-  window.addEventListener('pagehide', function () { persist(); });
+  window.addEventListener('pagehide', function () { persist(); stopSpeak(); });
   window.addEventListener('storage', function (e) {
     if (e.key === KEYS.chats && !busy) {
       chats = load(KEYS.chats, []);
@@ -873,6 +963,337 @@
     var onScheme = function () { if (settings.theme === 'auto') applyTheme(); };
     if (mq.addEventListener) mq.addEventListener('change', onScheme);
   }
+
+
+  /* ---------- read aloud (text to speech) ---------- */
+  var tts = { token: 0, active: null, audio: null, ctrl: null };
+
+  function browserTTS() { return 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window; }
+  function elevenReady() { return settings.ttsEngine === 'elevenlabs' && !!(settings.elKey && settings.elVoiceId); }
+  function speechAvailable() { return browserTTS() || elevenReady(); }
+  function speakingNow(i) { return !!(tts.active && tts.active.chatId === currentId && tts.active.idx === i); }
+
+  function ttsOpts() {
+    return {
+      engine: elevenReady() ? 'elevenlabs' : 'browser',
+      voice: settings.ttsVoice, rate: Number(settings.ttsRate) || 1, pitch: Number(settings.ttsPitch) || 1,
+      lang: settings.voiceLang || 'hi-IN',
+      elKey: settings.elKey, elVoice: settings.elVoiceId, elModel: settings.elModel || DEFAULTS.elModel
+    };
+  }
+
+  function speechClean(md) {
+    var t = String(md || '');
+    t = t.replace(/```[\s\S]*?(```|$)/g, ' code block. ');
+    t = t.replace(/`([^`\n]+)`/g, '$1');
+    t = t.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1');
+    t = t.replace(/https?:\/\/\S+/g, ' link ');
+    t = t.replace(/^\s{0,3}#{1,6}\s+/gm, '');
+    t = t.replace(/^\s*>\s?/gm, '');
+    t = t.replace(/^\s*([-*+]|\d+[.)])\s+/gm, '');
+    t = t.replace(/^\s*\|?[\s:|-]+\|?\s*$/gm, '');
+    t = t.replace(/\s*\|\s*/g, ', ');
+    t = t.replace(/(\*\*|__|~~|\*)/g, '');
+    t = t.replace(/[#>_=~^]{2,}/g, ' ');
+    t = t.replace(/[ \t]+/g, ' ').replace(/\n{2,}/g, '\n').trim();
+    return t;
+  }
+
+  function isDev(s) {
+    var dev = (s.match(/[\u0900-\u097F]/g) || []).length;
+    var letters = (s.match(/[A-Za-z\u0900-\u097F]/g) || []).length || 1;
+    return dev / letters > 0.3;
+  }
+
+  function splitChunks(text, max) {
+    var sentences = text.match(/[^.!?\u0964\n]+(?:[.!?\u0964]+|\n|$)\s*/g) || [text];
+    var out = [];
+    var cur2 = '';
+    function push(s) { s = s.trim(); if (s) out.push(s); }
+    sentences.forEach(function (s) {
+      while (s.length > max) {
+        var cut = s.lastIndexOf(',', max);
+        if (cut < max * 0.4) cut = s.lastIndexOf(' ', max);
+        if (cut < max * 0.4) cut = max;
+        if (cur2) { push(cur2); cur2 = ''; }
+        push(s.slice(0, cut + 1));
+        s = s.slice(cut + 1);
+      }
+      if (cur2 && (isDev(cur2) !== isDev(s) || (cur2 + s).length > max)) { push(cur2); cur2 = s; } else cur2 += s;
+    });
+    push(cur2);
+    return out;
+  }
+
+  function chunkLang(chunk, fallback) {
+    var dev = (chunk.match(/[\u0900-\u097F]/g) || []).length;
+    var letters = (chunk.match(/[A-Za-z\u0900-\u097F]/g) || []).length || 1;
+    if (dev / letters > 0.3) return 'hi-IN';
+    return /^en/i.test(fallback) ? fallback : 'en-IN';
+  }
+
+  function pickVoice(lang, o) {
+    var voices = [];
+    try { voices = window.speechSynthesis.getVoices() || []; } catch (e) { voices = []; }
+    var pre = lang.slice(0, 2).toLowerCase();
+    if (o.voice) {
+      var chosen = voices.filter(function (v) { return v.voiceURI === o.voice; })[0];
+      if (chosen && chosen.lang.slice(0, 2).toLowerCase() === pre) return chosen;
+    }
+    var exact = voices.filter(function (v) { return v.lang.replace('_', '-').toLowerCase() === lang.toLowerCase(); });
+    var any = voices.filter(function (v) { return v.lang.slice(0, 2).toLowerCase() === pre; });
+    var pool = exact.length ? exact : any;
+    var good = pool.filter(function (v) { return /google|natural|neural|online/i.test(v.name); });
+    return (good[0] || pool[0]) || null;
+  }
+
+  function speakBrowser(chunks, token, done, o) {
+    var i = 0;
+    function next() {
+      if (token !== tts.token) return;
+      if (i >= chunks.length) { done(); return; }
+      var c = chunks[i++];
+      var u = new SpeechSynthesisUtterance(c);
+      var lang = chunkLang(c, o.lang);
+      u.lang = lang;
+      var v = pickVoice(lang, o);
+      if (v) u.voice = v;
+      u.rate = o.rate;
+      u.pitch = o.pitch;
+      u.onend = next;
+      u.onerror = function (e) { if (e && (e.error === 'interrupted' || e.error === 'canceled')) return; next(); };
+      try { window.speechSynthesis.speak(u); } catch (e) { done(); }
+    }
+    try { window.speechSynthesis.cancel(); } catch (e) { /* ignore */ }
+    next();
+  }
+
+  function fetchEleven(chunk, o, signal) {
+    return fetch('https://api.elevenlabs.io/v1/text-to-speech/' + encodeURIComponent(o.elVoice) + '?output_format=mp3_44100_128', {
+      method: 'POST',
+      signal: signal,
+      headers: { 'xi-api-key': o.elKey, 'content-type': 'application/json', accept: 'audio/mpeg' },
+      body: JSON.stringify({ text: chunk, model_id: o.elModel })
+    }).then(function (res) {
+      if (!res.ok) { var e = new Error('ElevenLabs error ' + res.status); e.status = res.status; throw e; }
+      return res.blob();
+    });
+  }
+
+  function speakEleven(chunks, token, done, o) {
+    tts.ctrl = new AbortController();
+    var signal = tts.ctrl.signal;
+    var i = 0;
+    var pending = fetchEleven(chunks[0], o, signal);
+    function fallback(err) {
+      var why = err && err.status === 401 ? 'key galat hai'
+        : err && (err.status === 402 || err.status === 403) ? 'plan/credits ka issue hai'
+        : err && err.status === 404 ? 'voice ID nahi mili'
+        : err && err.status === 422 ? 'voice ID ya model galat hai'
+        : err && err.status === 429 ? 'limit lag gayi'
+        : 'network ya server error';
+      toast('ElevenLabs: ' + why + ' — browser voice se pad raha hoon.');
+      if (token !== tts.token) return;
+      var rest = splitChunks(chunks.slice(Math.max(0, i - 1)).join(' '), 200);
+      speakBrowser(rest, token, done, Object.assign({}, o));
+    }
+    function play() {
+      if (token !== tts.token) return;
+      if (i >= chunks.length) { done(); return; }
+      var cur3 = pending;
+      i++;
+      pending = i < chunks.length ? fetchEleven(chunks[i], o, signal) : null;
+      if (pending) pending.catch(function () { /* handled when awaited */ });
+      cur3.then(function (blob) {
+        if (token !== tts.token) return;
+        var url = URL.createObjectURL(blob);
+        var au = new Audio(url);
+        tts.audio = au;
+        au.playbackRate = o.rate;
+        au.onended = function () { URL.revokeObjectURL(url); play(); };
+        au.onerror = function () { URL.revokeObjectURL(url); fallback({}); };
+        var p = au.play();
+        if (p && p.catch) p.catch(function () { fallback({}); });
+      }).catch(function (err) {
+        if (err && err.name === 'AbortError') return;
+        fallback(err);
+      });
+    }
+    play();
+  }
+
+  function refreshSpeakButtons() {
+    var list = els.messages.querySelectorAll('[data-act="speak"]');
+    Array.prototype.forEach.call(list, function (b) {
+      var on = speakingNow(Number(b.dataset.i));
+      b.innerHTML = (on ? ICONS.mute : ICONS.speak) + '<span>' + (on ? 'Roko' : 'Suno') + '</span>';
+    });
+  }
+
+  function stopSpeak() {
+    tts.token++;
+    tts.active = null;
+    try { if (browserTTS()) window.speechSynthesis.cancel(); } catch (e) { /* ignore */ }
+    if (tts.audio) { try { tts.audio.pause(); } catch (e) { /* ignore */ } tts.audio = null; }
+    if (tts.ctrl) { tts.ctrl.abort(); tts.ctrl = null; }
+    refreshSpeakButtons();
+  }
+
+  function speakText(text, o, onDone) {
+    var clean = speechClean(text);
+    if (!clean) { if (onDone) onDone(); return; }
+    var token = ++tts.token;
+    var finish = function () { if (token === tts.token) { tts.active = null; refreshSpeakButtons(); if (onDone) onDone(); } };
+    if (o.engine === 'elevenlabs') speakEleven(splitChunks(clean, 450), token, finish, o);
+    else if (browserTTS()) speakBrowser(splitChunks(clean, 200), token, finish, o);
+    else { toast('Is browser me read-aloud support nahi hai.'); finish(); }
+  }
+
+  function speakMessage(chat, idx) {
+    var m = chat.messages[idx];
+    if (!m || !m.content) return;
+    stopSpeak();
+    var o = ttsOpts();
+    var clean = speechClean(m.content);
+    if (!clean) return;
+    tts.active = { chatId: chat.id, idx: idx };
+    refreshSpeakButtons();
+    var token = ++tts.token;
+    var finish = function () { if (token === tts.token) { tts.active = null; refreshSpeakButtons(); } };
+    if (o.engine === 'elevenlabs') speakEleven(splitChunks(clean, 450), token, finish, o);
+    else speakBrowser(splitChunks(clean, 200), token, finish, o);
+  }
+
+  function fillVoices() {
+    var sel = $('fVoice');
+    if (!sel) return;
+    var voices = [];
+    try { voices = browserTTS() ? (window.speechSynthesis.getVoices() || []) : []; } catch (e) { voices = []; }
+    sel.textContent = '';
+    var auto = document.createElement('option');
+    auto.value = '';
+    auto.textContent = 'Auto (bhasha ke hisaab se best voice)';
+    sel.appendChild(auto);
+    voices.slice().sort(function (x, y) {
+      var rx = /^(hi|en-IN)/i.test(x.lang) ? 0 : 1, ry = /^(hi|en-IN)/i.test(y.lang) ? 0 : 1;
+      return rx - ry || x.lang.localeCompare(y.lang) || x.name.localeCompare(y.name);
+    }).forEach(function (v) {
+      var op = document.createElement('option');
+      op.value = v.voiceURI;
+      op.textContent = v.name + ' (' + v.lang + ')';
+      sel.appendChild(op);
+    });
+    sel.value = settings.ttsVoice || '';
+    if (sel.value !== (settings.ttsVoice || '')) sel.value = '';
+  }
+  if (browserTTS()) {
+    try { window.speechSynthesis.addEventListener('voiceschanged', fillVoices); } catch (e) { /* ignore */ }
+  }
+
+  function syncVoiceUI() {
+    var el1 = $('fEngine').value === 'elevenlabs';
+    $('elBox').hidden = !el1;
+    $('browserVoiceBox').hidden = el1;
+    $('rateVal').textContent = Number($('fRate').value).toFixed(2) + 'x';
+    $('pitchVal').textContent = Number($('fPitch').value).toFixed(1);
+  }
+
+  function testVoice() {
+    stopSpeak();
+    var o = {
+      engine: ($('fEngine').value === 'elevenlabs' && $('fElKey').value.trim() && $('fElVoice').value.trim()) ? 'elevenlabs' : 'browser',
+      voice: $('fVoice').value, rate: Number($('fRate').value) || 1, pitch: Number($('fPitch').value) || 1,
+      lang: $('fVLang').value || 'hi-IN',
+      elKey: $('fElKey').value.trim(), elVoice: $('fElVoice').value.trim(), elModel: $('fElModel').value.trim() || DEFAULTS.elModel
+    };
+    var sample = /^en/i.test(o.lang)
+      ? 'Hello! This is how I will read the answers aloud.'
+      : 'नमस्ते! मैं इसी आवाज़ में आपके जवाब पढ़कर सुनाऊँगा।';
+    speakText(sample, o);
+  }
+
+  /* ---------- voice input (mic) ---------- */
+  var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  var rec = null;
+  var listening = false;
+
+  function toggleMic() {
+    var btn = $('micBtn');
+    if (!SR) { toast('Is browser me voice input nahi hai. Chrome, Edge ya Safari use karo.'); return; }
+    if (listening && rec) { rec.stop(); return; }
+    if (busy) return;
+    stopSpeak();
+    var gotSpeech = false;
+    var finalText = '';
+    var base = els.input.value ? els.input.value.replace(/\s*$/, ' ') : '';
+    try {
+      rec = new SR();
+      rec.lang = settings.voiceLang || 'hi-IN';
+      rec.interimResults = true;
+      rec.continuous = false;
+      rec.maxAlternatives = 1;
+      rec.onresult = function (e) {
+        var interim = '';
+        for (var i = e.resultIndex; i < e.results.length; i++) {
+          var r = e.results[i];
+          if (r.isFinal) finalText += r[0].transcript; else interim += r[0].transcript;
+        }
+        gotSpeech = true;
+        els.input.value = base + finalText + interim;
+        autosize();
+        updateSendBtn();
+      };
+      rec.onerror = function (e) {
+        if (e.error === 'not-allowed' || e.error === 'service-not-allowed') toast('Mic ki permission do: browser ke address bar me mic allow karo.');
+        else if (e.error === 'no-speech') toast('Kuch sunai nahi diya — dobara bolo.');
+        else if (e.error === 'network') toast('Voice input ke liye internet chahiye.');
+        else if (e.error !== 'aborted') toast('Voice input error: ' + e.error);
+      };
+      rec.onend = function () {
+        listening = false;
+        btn.classList.remove('on');
+        btn.setAttribute('aria-label', 'Bolkar likho');
+        if (settings.micAutoSend && gotSpeech && els.input.value.trim() && !busy) send(els.input.value);
+      };
+      rec.start();
+      listening = true;
+      btn.classList.add('on');
+      btn.setAttribute('aria-label', 'Sun raha hoon — rokne ke liye dabao');
+    } catch (err) {
+      listening = false;
+      btn.classList.remove('on');
+      toast('Mic start nahi ho paya. Dobara koshish karo.');
+    }
+  }
+  if (!SR) $('micBtn').title = 'Is browser me voice input available nahi hai';
+
+  /* ---------- mode (fast / accurate) ---------- */
+  function renderMode() {
+    $('modeFast').classList.toggle('on', isFast());
+    $('modeAcc').classList.toggle('on', !isFast());
+    $('modeFast').setAttribute('aria-pressed', String(isFast()));
+    $('modeAcc').setAttribute('aria-pressed', String(!isFast()));
+    els.modelBadge.textContent = activeModel();
+  }
+  function setMode(m) {
+    settings.mode = m === 'fast' ? 'fast' : 'accurate';
+    persistSettings();
+    renderMode();
+  }
+  $('modeFast').addEventListener('click', function () { setMode('fast'); });
+  $('modeAcc').addEventListener('click', function () { setMode('accurate'); });
+  $('micBtn').addEventListener('click', toggleMic);
+
+  /* ---------- jump to bottom ---------- */
+  var jump = $('jumpBtn');
+  els.scroller.addEventListener('scroll', function () {
+    var s = els.scroller;
+    jump.hidden = (s.scrollHeight - s.scrollTop - s.clientHeight) < 160;
+  }, { passive: true });
+  jump.addEventListener('click', function () {
+    stick = true;
+    els.scroller.scrollTo({ top: els.scroller.scrollHeight, behavior: 'smooth' });
+  });
 
   /* ---------- app install (PWA) ---------- */
   var deferredInstall = null;
@@ -920,6 +1341,7 @@
 
   /* ---------- boot ---------- */
   applyTheme();
+  renderMode();
   updateSendBtn();
   renderSidebar();
   renderMessages();

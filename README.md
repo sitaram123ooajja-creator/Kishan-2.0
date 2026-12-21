@@ -21,6 +21,19 @@ Pure browser me chalti hai — koi server ya build step nahi chahiye.
 6. **App install:** Chrome menu (⋮) → *Install app / Add to Home screen*, ya website ke Settings me **App install karo** button. iPhone par Safari → Share → *Add to Home Screen*.
 7. Website kholo → **Settings** me apni **Anthropic API key** daalo → Save. Bas, shuru!
 
+## Awaaz: jawab sunna aur bolkar likhna
+- Har jawab ke neeche **Suno** button hai (dubara dabao to **Roko**). Settings me "Jawab aate hi apne aap padh kar sunao" on kar sakte ho.
+- Mic button se bolkar likho (Chrome/Edge/Safari, internet chahiye). Bhasha Settings → Awaaz me chuno.
+- Speed, pitch aur voice Settings me badal sakte ho. Hindi voice na mile to phone ki Text-to-speech settings me install karo.
+- **Fast / Accurate:** composer ke upar toggle. Fast = chhota tez model, Accurate = bada model, dhyan se soch kar jawab.
+
+### Apni awaaz (voice clone) me jawab sunna
+Browser me voice clone nahi ban sakta. Ye ElevenLabs ke zariye hota hai:
+1. elevenlabs.io par account banao aur **apni** awaaz ka *Instant Voice Clone* banao (sirf apni ya jiski ijazat ho uski awaaz). Plan/credits ElevenLabs par check kar lo.
+2. Voice ki **Voice ID** aur apni ElevenLabs **API key** copy karo.
+3. Kishan 2.0 → Settings → Awaaz → engine **ElevenLabs** → key aur Voice ID daalo → **Awaaz test karo** → Save.
+Koi error aaye to app apne aap browser voice par laut aati hai.
+
 ## Free me chalana: Google Gemini
 1. https://aistudio.google.com/apikey kholo, Google account se login karke **Create API key** dabao aur key copy karo.
 2. Kishan 2.0 → ⚙ **Settings** → **AI provider: Gemini (Google)** chuno → key paste karo → **Save**.
