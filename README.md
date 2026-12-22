@@ -15,7 +15,7 @@ Pure browser me chalti hai — koi server ya build step nahi chahiye.
 ## GitHub Pages par chalane ke steps
 1. Zip ko **extract** karo (GitHub zip ko khud khol nahi sakta). **Zip file ko seedha upload mat karna.**
 2. GitHub par naya repository banao (jaise `kishan-2-0`).
-3. **Add file → Upload files** par jao aur extract hui **saari files** (`index.html`, `style.css`, `app.js`, `md.js`, `sw.js`, `manifest.webmanifest`, `404.html`, saari `.png` icons, `.nojekyll`, `README.md`). Repo ke pehle page par `index.html` seedhe dikhni chahiye, kisi folder ke andar nahi drag-drop karke **Commit** karo.
+3. **Add file → Upload files** par jao aur extract hui **saari files** (`index.html`, `style.css`, `app.js`, `md.js`, `sw.js`, `manifest.webmanifest`, `404.html`, saari `.png` icons, `.nojekyll`, `README.md`) **aur `vendor` folder** (usme PDF padhne wali 2 files hain — folder waise hi upload karna). Repo ke pehle page par `index.html` seedhe dikhni chahiye, kisi folder ke andar nahi drag-drop karke **Commit** karo.
 4. Repo me **Settings → Pages** kholo. **Source: Deploy from a branch**, **Branch: main** aur **/(root)** chuno, phir **Save**.
 5. 1–2 minute baad aapka link `https://<username>.github.io/<repo-naam>/` ban jayega.
 6. **App install:** Chrome menu (⋮) → *Install app / Add to Home screen*, ya website ke Settings me **App install karo** button. iPhone par Safari → Share → *Add to Home Screen*.
@@ -48,6 +48,32 @@ Koi error aaye to app apne aap browser voice par laut aati hai.
 3. Model me `gemini-3.6-flash` pehle se bhara hai. Agar "model nahi mila" ya quota error aaye to AI Studio me dekho kaun sa model free tier me hai aur uska naam daal do.
 - Free tier me limits kam hoti hain, aur Google free tier ka content apne products sudharne me use kar sakta hai. Private ya sensitive baatein mat likho.
 - Claude aur Gemini dono ki keys alag save rehti hain, jab chaho provider badal sakte ho.
+
+## Groq (free key, sabse aasaan)
+1. https://console.groq.com/keys par login karke **Create API Key** dabao, key (`gsk_...`) copy karo.
+2. Kishan 2.0 → Settings → **AI provider: Groq** → key paste karo → **Save**. Bas, chat chalu.
+3. Models purane/naye ho jaate hain, isliye Settings me **"Mere key ke models load karo"** dabao: aapki key par jo models sach me chalte hain unki list aa jaati hai, kisi par tap karke chuno.
+- Default: Accurate = `llama-3.3-70b-versatile`, Fast = `llama-3.1-8b-instant`, photo/video ke liye vision model apne aap lag jaata hai.
+- Free plan me per-minute/per-day limits hain. "Rate limit" aaye to thodi der ruko ya Fast model use karo. Badi file/PDF ka sirf shuruaati hissa (~18,000 akshar) bheja jaata hai aur ek baar me max 3 photos.
+- **Gemini "load models"** button bhi hai: agar Gemini ka model naam galat tha to list se sahi naam chuno.
+
+## Photo, camera, video, document, audio (file scan)
+- Composer me 📎 (file), 📷 (camera), ya file drag-drop / paste (Ctrl+V). Ek baar me 10 file tak.
+- **Photo / camera:** AI photo dekhkar jawab deta hai (text padhna, sawaal hal karna, cheezein pehchanna). Document scan karna ho to page saaf roshni me seedha rakho.
+- **PDF:** Claude aur Gemini me poori PDF seedhi jaati hai. Groq me text nikalkar bheja jaata hai; scanned PDF ke pehle 3 pages photo ban kar jaate hain.
+- **Word/PowerPoint/Excel (.docx .pptx .xlsx)** aur text/code files (.txt .csv .json .py ...): text nikalkar bheja jaata hai. Purane .doc/.xls/.ppt support nahi.
+- **Video:** 6 frames barabar gap se liye jaate hain (Groq me 3), aur Groq key ho (<25MB) to awaaz ka transcript bhi jud jaata hai.
+- **Audio file:** Groq Whisper se text banta hai (Groq key chahiye, 25MB tak).
+- Chat reload karne par sirf chhoti thumbnail aur nikala hua text bachta hai; asli photo/video sirf us session me yaad rehti hai.
+
+## Behtar mic: Groq Whisper
+Settings → Awaaz → **mic engine: Groq Whisper**. Hindi/Hinglish zyada accurate hoti hai aur har browser me chalta hai (Firefox me bhi). Dictation me mic dabao, bolo, dobara dabao. Voice assistant me aap ruk jaate ho to wo khud samajh leta hai ki baat khatam hui. (Is mode me bolte waqt beech me tokna band rehta hai.)
+
+## Meri awaaz clone (wizard)
+Settings → Awaaz → engine **ElevenLabs** → **"Meri awaaz clone karo"**: ijazat ka tick, ElevenLabs key, diya hua text padhkar 1–3 minute record karo → **Clone banao**. Voice ID apne aap save ho jaati hai aur har jawab aapki awaaz me padha jaata hai.
+- ElevenLabs ka Instant Voice Clone aam taur par unke paid plan me milta hai; plan na ho to wizard saaf error dikhata hai.
+- Quality: shaant jagah, achha mic, bina shor ke. Phir bhi clone aapki awaaz jaisi hogi, bilkul hu-ba-hu ki guarantee koi service nahi deti.
+- "Sirf meri awaaz se hi kaam kare" (speaker lock) browser me bharosemand nahi ban sakta. Suraksha ke liye Privacy passcode lock use karo.
 
 ## Zaroori baatein
 - **Claude chahiye to API key alag se chahiye.** Claude.ai ka subscription API key nahi hota. Key `console.anthropic.com` se banti hai aur usme alag se credit lagta hai. Free option ke liye upar Gemini wala hissa dekho.

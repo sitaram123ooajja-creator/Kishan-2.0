@@ -1,10 +1,12 @@
-/* Kishan 2.0 — personal AI chat. Runs fully in the browser; talks directly to the Anthropic API. */
+/* Kishan 2.0 — personal AI chat. Runs fully in the browser; talks directly to Anthropic / Gemini / Groq APIs. */
 (function () {
   'use strict';
 
   var API_URL = 'https://api.anthropic.com/v1/messages';
   var API_VERSION = '2023-06-01';
   var GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta/models/';
+  var GROQ_BASE = 'https://api.groq.com/openai/v1';
+  var EL_BASE = 'https://api.elevenlabs.io/v1';
   var KEYS = {
     chats: 'kishan2.chats.v1',
     settings: 'kishan2.settings.v1',
@@ -21,6 +23,12 @@
     mode: 'accurate',
     fastModel: 'claude-haiku-5-5',
     geminiFastModel: 'gemini-3.6-flash',
+    groqKey: '',
+    groqModel: 'llama-3.3-70b-versatile',
+    groqFastModel: 'llama-3.1-8b-instant',
+    groqVisionModel: 'meta-llama/llama-4-scout-17b-16e-instruct',
+    sttEngine: 'browser',
+    groqSttModel: 'whisper-large-v3-turbo',
     ttsEngine: 'browser',
     ttsVoice: '',
     ttsRate: 1,
@@ -103,6 +111,8 @@
   var streamEl = null;       // element being streamed into
   var stick = true;          // auto-scroll while user is at bottom
   var animFrom = null;       // index from which new messages animate in
+  var liveFiles = new WeakMap(); // message -> full attachment data (images/pdf) kept only in memory
+  var attachments = [];      // files in the composer tray
 
   var els = {
     app: $('app'), sidebar: $('sidebar'), scrim: $('scrim'), chatList: $('chatList'),
@@ -111,18 +121,29 @@
     toast: $('toast'), settings: $('settings'), lock: $('lock')
   };
 
-  function isGemini() { return settings.provider === 'gemini'; }
-  function activeKey() { return ((isGemini() ? settings.geminiKey : settings.apiKey) || '').trim(); }
+  function prov() { return settings.provider === 'gemini' ? 'gemini' : settings.provider === 'groq' ? 'groq' : 'anthropic'; }
+  function isGemini() { return prov() === 'gemini'; }
+  function isGroq() { return prov() === 'groq'; }
+  function provName() { return { anthropic: 'Anthropic', gemini: 'Gemini', groq: 'Groq' }[prov()]; }
+  function activeKey() {
+    var p = prov();
+    return ((p === 'gemini' ? settings.geminiKey : p === 'groq' ? settings.groqKey : settings.apiKey) || '').trim();
+  }
   function isFast() { return settings.mode === 'fast'; }
   function activeModel() {
-    var m;
-    if (isGemini()) m = isFast() ? settings.geminiFastModel : settings.geminiModel;
-    else m = isFast() ? settings.fastModel : settings.model;
+    var m, p = prov(), f = isFast();
+    if (p === 'gemini') m = f ? settings.geminiFastModel : settings.geminiModel;
+    else if (p === 'groq') m = f ? settings.groqFastModel : settings.groqModel;
+    else m = f ? settings.fastModel : settings.model;
     m = (m || '').trim();
     if (m) return m;
-    if (isGemini()) return isFast() ? DEFAULTS.geminiFastModel : DEFAULTS.geminiModel;
-    return isFast() ? DEFAULTS.fastModel : DEFAULTS.model;
+    if (p === 'gemini') return f ? DEFAULTS.geminiFastModel : DEFAULTS.geminiModel;
+    if (p === 'groq') return f ? DEFAULTS.groqFastModel : DEFAULTS.groqModel;
+    return f ? DEFAULTS.fastModel : DEFAULTS.model;
   }
+  var VISION_RE = /llama-4|scout|maverick|vision|qwen3\.\d|qwen.*vl|gemma-?3|pixtral|llava/i;
+  function isVisionModel(m) { return VISION_RE.test(m || ''); }
+  function whisperLang() { return String(settings.voiceLang || 'hi-IN').split('-')[0].toLowerCase(); }
 
   function cur() {
     for (var i = 0; i < chats.length; i++) if (chats[i].id === currentId) return chats[i];
@@ -242,7 +263,7 @@
       b2.style.fontSize = 'inherit';
       b2.style.color = 'var(--accent)';
       n.appendChild(b2);
-      n.appendChild(document.createTextNode(isGemini() ? ' me apni Gemini API key daalo.' : ' me apni Anthropic API key daalo.'));
+      n.appendChild(document.createTextNode(' me apni ' + provName() + ' API key daalo.'));
       box.appendChild(n);
     }
     return box;
@@ -271,7 +292,12 @@
     } else {
       content.textContent = m.content;
     }
-    body.appendChild(content);
+    if (!isAssistant && m.files && m.files.length) {
+      var fr = el('div', 'msg-files');
+      m.files.forEach(function (f) { fr.appendChild(fileChip(f, true)); });
+      body.appendChild(fr);
+    }
+    if (isAssistant || m.content) body.appendChild(content);
     if (isAssistant && m.actions && m.actions.length) {
       var ar = el('div', 'action-row');
       m.actions.forEach(function (x) {
@@ -354,7 +380,7 @@
     } else {
       els.sendBtn.innerHTML = ICONS.send;
       els.sendBtn.setAttribute('aria-label', 'Bhejo');
-      els.sendBtn.disabled = !els.input.value.trim();
+      els.sendBtn.disabled = !els.input.value.trim() && !attachments.some(function (a) { return a.status === 'ready'; });
     }
   }
   function autosize() {
@@ -418,15 +444,25 @@
 
   function send(text) {
     text = (text || '').trim();
-    if (!text || busy) return;
+    if (busy) return;
+    if (attachments.some(function (a) { return a.status === 'busy'; })) { toast('File abhi process ho rahi hai — ek second ruko.'); return; }
+    var atts = attachments.filter(function (a) { return a.status === 'ready'; });
+    if (!text && !atts.length) return;
     var chat = cur();
     if (!chat) {
-      chat = { id: uid(), title: makeTitle(text), messages: [], created: Date.now(), updated: Date.now() };
+      chat = { id: uid(), title: makeTitle(text || (atts[0] && atts[0].name) || ''), messages: [], created: Date.now(), updated: Date.now() };
       chats.push(chat);
       currentId = chat.id;
     }
     stopSpeak();
-    chat.messages.push({ role: 'user', content: text });
+    var um = { role: 'user', content: text };
+    if (atts.length) {
+      um.files = atts.map(fileMeta);
+      liveFiles.set(um, atts);
+      attachments = [];
+      renderTray();
+    }
+    chat.messages.push(um);
     animFrom = chat.messages.length - 1;
     chat.updated = Date.now();
     errorState = null;
@@ -478,10 +514,10 @@
           if (/api key|api_key/i.test(e.message || '')) return { text: 'API key galat hai. Settings me sahi key daalo.' + detail, needSettings: true };
           return { text: (e.message || 'Request fail ho gayi') + ' (code 400)', needSettings: true };
         case 403: return { text: 'Is key ko ye request allowed nahi hai.' + detail, needSettings: true };
-        case 404: return { text: 'Model "' + model + '" nahi mila. Settings me model ka naam check karo.' + detail, needSettings: true };
-        case 413: return { text: 'Chat bahut lamba ho gaya hai. Naya chat shuru karo.' + detail };
+        case 404: return { text: 'Model "' + model + '" nahi mila. Settings me "models load karo" button dabao aur list me se koi model chuno.' + detail, needSettings: true };
+        case 413: return { text: 'Request bahut badi hai (chat ya file/photo zyada lambi). Naya chat shuru karo ya chhoti file bhejo. Free tier me token limit kam hoti hai.' + detail };
         case 429: return { text: 'Rate limit ya usage limit lag gayi (free tier me limits kam hoti hain) — thodi der baad dobara koshish karo.' + detail, canRetry: true };
-        case 529: return { text: 'Anthropic ke server abhi busy hain — dobara koshish karo.' + detail, canRetry: true };
+        case 529: return { text: 'Server abhi busy hai — dobara koshish karo.' + detail, canRetry: true };
         default:
           if (e.status >= 500) return { text: 'Server side problem aayi — dobara koshish karo.' + detail, canRetry: true };
           return { text: (e.message || 'Request fail ho gayi') + ' (code ' + e.status + ')', canRetry: false, needSettings: e.status === 400 };
@@ -498,9 +534,10 @@
     if (!chat || busy) return Promise.resolve();
 
     var gem = isGemini();
+    var grq = isGroq();
     var key = activeKey();
     if (!key) {
-      errorState = { text: 'Pehle Settings me apni ' + (gem ? 'Gemini' : 'Anthropic') + ' API key daalo.', needSettings: true };
+      errorState = { text: 'Pehle Settings me apni ' + provName() + ' API key daalo.', needSettings: true };
       renderMessages();
       return Promise.resolve();
     }
@@ -515,12 +552,18 @@
     var system = (settings.system || '').trim() || defaultSystem(settings.name || 'Kishan');
     system += '\n\n' + nowContext() + '\n\n' + ACTION_HELP;
     if (voice) system += '\n\n' + VOICE_STYLE;
-    var history = chat.messages
-      .filter(function (m) { return m.content && m.content.trim(); })
-      .map(function (m) { return { role: m.role, content: m.content }; });
+    var built = buildTurns(chat.messages, prov());
+    var history = built.turns;
+    if (built.truncated && grq) toast('Free tier ki limit ki wajah se file ka sirf shuruaati hissa bheja gaya.');
+    if (!history.length) return Promise.resolve();
+    if (grq && built.hasImages && !isVisionModel(model)) {
+      model = (settings.groqVisionModel || DEFAULTS.groqVisionModel).trim();
+      toast('Photo/video ke liye vision model use ho raha hai: ' + model);
+    }
     var maxTok = Number(settings.maxTokens) || DEFAULTS.maxTokens;
     if (isFast()) maxTok = Math.min(maxTok, 4096);
     if (voice) maxTok = Math.min(maxTok, 3000);
+    if (grq) maxTok = Math.min(maxTok, 8192);
     system += isFast()
       ? '\n\nMode: FAST. Answer quickly and concisely. Lead with the answer, skip long preambles.'
       : '\n\nMode: ACCURATE. Think carefully before answering, double-check facts and calculations, and clearly flag anything you are not sure about.';
@@ -530,9 +573,13 @@
       var merged = [];
       history.forEach(function (m) {
         var role = m.role === 'assistant' ? 'model' : 'user';
+        var parts = [];
+        m.images.forEach(function (im) { parts.push({ inlineData: { mimeType: im.mime, data: im.b64 } }); });
+        m.pdfs.forEach(function (pf) { parts.push({ inlineData: { mimeType: 'application/pdf', data: pf.b64 } }); });
+        parts.push({ text: m.text || ' ' });
         var last = merged[merged.length - 1];
-        if (last && last.role === role) last.parts[0].text += '\n\n' + m.content;
-        else merged.push({ role: role, parts: [{ text: m.content }] });
+        if (last && last.role === role) last.parts = last.parts.concat(parts);
+        else merged.push({ role: role, parts: parts });
       });
       url = GEMINI_BASE + encodeURIComponent(model) + ':streamGenerateContent?alt=sse';
       headers = { 'content-type': 'application/json', 'x-goog-api-key': key };
@@ -541,6 +588,22 @@
         contents: merged,
         generationConfig: { maxOutputTokens: maxTok }
       };
+    } else if (grq) {
+      url = GROQ_BASE + '/chat/completions';
+      headers = { 'content-type': 'application/json', 'authorization': 'Bearer ' + key };
+      var gmsgs = [{ role: 'system', content: system }];
+      history.forEach(function (m) {
+        if (m.role === 'user' && m.images.length) {
+          var c = m.images.map(function (im) { return { type: 'image_url', image_url: { url: 'data:' + im.mime + ';base64,' + im.b64 } }; });
+          c.push({ type: 'text', text: m.text || 'Is image ko dekho.' });
+          gmsgs.push({ role: 'user', content: c });
+        } else {
+          gmsgs.push({ role: m.role, content: m.text });
+        }
+      });
+      payload = { model: model, messages: gmsgs, max_tokens: maxTok, stream: true };
+      if (/gpt-oss/i.test(model)) payload.reasoning_effort = isFast() ? 'low' : 'medium';
+      else if (/qwen3-32b/i.test(model)) payload.reasoning_format = 'hidden';
     } else {
       url = API_URL;
       headers = {
@@ -549,7 +612,15 @@
         'anthropic-version': API_VERSION,
         'anthropic-dangerous-direct-browser-access': 'true'
       };
-      payload = { model: model, max_tokens: maxTok, system: system, messages: history, stream: true };
+      var amsgs = history.map(function (m) {
+        if (m.role !== 'user' || (!m.images.length && !m.pdfs.length)) return { role: m.role, content: m.text };
+        var c = [];
+        m.pdfs.forEach(function (pf) { c.push({ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: pf.b64 } }); });
+        m.images.forEach(function (im) { c.push({ type: 'image', source: { type: 'base64', media_type: im.mime, data: im.b64 } }); });
+        c.push({ type: 'text', text: m.text || 'Is file ko dekho.' });
+        return { role: 'user', content: c };
+      });
+      payload = { model: model, max_tokens: maxTok, system: system, messages: amsgs, stream: true };
     }
 
     var reply = { role: 'assistant', content: '' };
@@ -603,6 +674,23 @@
           if (cand.finishReason) {
             lastFinish = cand.finishReason;
             stopReason = cand.finishReason === 'MAX_TOKENS' ? 'max_tokens' : String(cand.finishReason).toLowerCase();
+          }
+        }
+        return;
+      }
+      if (grq) {
+        if (data.error) throw ApiError(data.error.message || 'Stream error', Number(data.error.code) || 500);
+        var ch = data.choices && data.choices[0];
+        if (ch) {
+          var dl = ch.delta || {};
+          if (typeof dl.content === 'string' && dl.content) {
+            reply.content += dl.content;
+            paint();
+            if (voice) feedVoice(visible(reply.content));
+          }
+          if (ch.finish_reason) {
+            lastFinish = ch.finish_reason;
+            stopReason = ch.finish_reason === 'length' ? 'max_tokens' : String(ch.finish_reason);
           }
         }
         return;
@@ -699,9 +787,18 @@
   }
 
   function openSettings() {
-    $('fProvider').value = isGemini() ? 'gemini' : 'anthropic';
+    $('fProvider').value = prov();
     $('fKey').value = settings.apiKey || '';
     $('fKey').type = 'password';
+    $('fQKey').value = settings.groqKey || '';
+    $('fQKey').type = 'password';
+    $('toggleQKey').textContent = 'Dikhao';
+    $('fQModel').value = settings.groqModel || '';
+    $('fQFastModel').value = settings.groqFastModel || '';
+    $('fQVision').value = settings.groqVisionModel || '';
+    $('fStt').value = settings.sttEngine === 'groq' ? 'groq' : 'browser';
+    $('qModelsState').textContent = '';
+    $('gModelsState').textContent = '';
     $('fGKey').value = settings.geminiKey || '';
     $('fGKey').type = 'password';
     $('toggleKey').textContent = 'Dikhao';
@@ -746,16 +843,22 @@
   }
 
   function syncProviderUI() {
-    var g = $('fProvider').value === 'gemini';
-    $('anthropicBox').hidden = g;
-    $('geminiBox').hidden = !g;
+    var pv = $('fProvider').value;
+    $('anthropicBox').hidden = pv !== 'anthropic';
+    $('geminiBox').hidden = pv !== 'gemini';
+    $('groqBox').hidden = pv !== 'groq';
   }
 
   function saveSettings() {
     var max = parseInt($('fMax').value, 10);
     if (!isFinite(max)) max = DEFAULTS.maxTokens;
     max = Math.max(256, Math.min(64000, max));
-    settings.provider = $('fProvider').value === 'gemini' ? 'gemini' : 'anthropic';
+    settings.provider = ['gemini', 'groq'].indexOf($('fProvider').value) !== -1 ? $('fProvider').value : 'anthropic';
+    settings.groqKey = $('fQKey').value.trim();
+    settings.groqModel = $('fQModel').value.trim() || DEFAULTS.groqModel;
+    settings.groqFastModel = $('fQFastModel').value.trim() || DEFAULTS.groqFastModel;
+    settings.groqVisionModel = $('fQVision').value.trim() || DEFAULTS.groqVisionModel;
+    settings.sttEngine = $('fStt').value === 'groq' ? 'groq' : 'browser';
     settings.apiKey = $('fKey').value.trim();
     settings.model = $('fModel').value.trim() || DEFAULTS.model;
     settings.geminiKey = $('fGKey').value.trim();
@@ -1385,6 +1488,10 @@
   function visible(t) {
     t = String(t || '');
     t = t.replace(/\[\[ACTION:[\s\S]*?\]\]/g, '');
+    t = t.replace(/<think>[\s\S]*?<\/think>\s*/g, '');
+    var ti = t.indexOf('<think>');
+    if (ti !== -1) t = t.slice(0, ti);
+    else for (var q = 6; q >= 1; q--) { if (t.slice(-q) === '<think>'.slice(0, q)) { t = t.slice(0, -q); break; } }
     var k = t.indexOf(OPEN_TAG);
     if (k !== -1) t = t.slice(0, k);
     for (var n = OPEN_TAG.length - 1; n >= 1; n--) {
@@ -1709,8 +1816,9 @@
   function listen() {
     if (!asst.on) return;
     if (asst.muted) { setState('idle'); return; }
-    if (!SR) { setState('idle', 'Is browser me mic nahi hai — neeche type karke bolo'); return; }
+    if (!SR && !useGroqStt()) { setState('idle', 'Is browser me mic nahi hai — neeche type karke bolo'); return; }
     if (asst.rec || busy) return;
+    if (useGroqStt()) { listenGroq(); return; }
     if (!(asst.speaker && asst.state === 'speaking')) setState('listening');
     var r = new SR();
     asst.rec = r;
@@ -1795,7 +1903,7 @@
         navigator.wakeLock.request('screen').then(function (w) { asst.wake = w; }, function () { /* ignore */ });
       }
     } catch (e) { /* ignore */ }
-    if (SR) listen();
+    if (SR || useGroqStt()) listen();
     else setState('idle', 'Is browser me mic nahi hai — neeche type karke bolo');
   }
 
@@ -1808,6 +1916,7 @@
     $('assistant').hidden = true;
     document.body.classList.remove('noscroll');
     try { if (asst.wake) { asst.wake.release(); asst.wake = null; } } catch (e) { /* ignore */ }
+    releaseMic();
     setState('idle');
     renderMessages();
     renderSidebar();
@@ -1847,6 +1956,959 @@
   saveData();
   data.reminders.forEach(scheduleReminder);
 
+  /* =====================================================================
+     Attachments (photo / camera / video / audio / PDF / documents)
+     ===================================================================== */
+  var LIMITS = {
+    textPersist: 20000,      // chars of extracted text saved in localStorage per file
+    textLive: 150000,        // chars kept in memory per file
+    textSend: { anthropic: 150000, gemini: 150000, groq: 18000 },
+    images: { anthropic: 8, gemini: 16, groq: 3 },
+    nativePdf: 10 * 1024 * 1024,
+    maxFile: 200 * 1024 * 1024
+  };
+  var TEXT_EXT = /\.(txt|md|markdown|csv|tsv|json|xml|html?|css|js|mjs|ts|tsx|jsx|py|java|c|h|cpp|cs|go|rs|php|rb|sql|ya?ml|log|ini|toml|sh|bat|swift|kt|r|tex|srt|vtt)$/i;
+  var ICON_FOR = { image: '🖼️', video: '🎞️', audio: '🎧', pdf: '📕', doc: '📄', text: '📄' };
+
+  function fileMeta(a) {
+    var m = { name: a.name, kind: a.kind, mime: a.mime, size: a.size };
+    if (a.thumb) m.thumb = a.thumb;
+    if (a.text) m.text = a.text.slice(0, LIMITS.textPersist);
+    if (a.note) m.note = a.note;
+    return m;
+  }
+
+  function fileChip(f, inMessage) {
+    if (inMessage && f.kind === 'image' && f.thumb) {
+      var img = el('img', 'pic');
+      img.src = f.thumb;
+      img.alt = f.name;
+      img.loading = 'lazy';
+      return img;
+    }
+    var c = el('div', 'att-chip');
+    if (f.thumb) { var t = el('img', 'thumb'); t.src = f.thumb; t.alt = ''; c.appendChild(t); }
+    else c.appendChild(el('div', 'thumb', ICON_FOR[f.kind] || '📄'));
+    var meta = el('div', 'meta');
+    meta.appendChild(el('span', 'nm', f.name));
+    meta.appendChild(el('span', 'st', inMessage ? kindLabel(f) : ''));
+    c.appendChild(meta);
+    return c;
+  }
+  function kindLabel(f) {
+    var l = { image: 'Photo', video: 'Video', audio: 'Audio', pdf: 'PDF', doc: 'Document', text: 'Text file' }[f.kind] || 'File';
+    return l + (f.note ? ' · ' + f.note : '');
+  }
+
+  /* ----- build provider-neutral turns (text + images + native pdfs) ----- */
+  function buildTurns(msgs, p) {
+    var maxImgs = LIMITS.images[p] || 4;
+    var textBudget = LIMITS.textSend[p] || 100000;
+    var turns = [], truncated = false, hasImages = false;
+    msgs.forEach(function (m) {
+      var has = (m.content && m.content.trim()) || (m.files && m.files.length);
+      if (!has) return;
+      turns.push({ role: m.role, m: m, text: m.content || '', images: [], pdfs: [] });
+    });
+    // newest first: give recent files the image / text budget
+    var imgLeft = maxImgs, charLeft = textBudget;
+    for (var i = turns.length - 1; i >= 0; i--) {
+      var t = turns[i], m = t.m;
+      if (m.role !== 'user' || !m.files || !m.files.length) continue;
+      var live = liveFiles.get(m) || [];
+      var extra = [];
+      m.files.forEach(function (f, fi) {
+        var lv = live[fi];
+        var head = '[Attached ' + (f.kind === 'pdf' ? 'PDF' : f.kind) + ': ' + f.name + ']';
+        var usedNative = false;
+        if (lv && lv.pdfB64 && p !== 'groq' && lv.size <= LIMITS.nativePdf) {
+          t.pdfs.push({ b64: lv.pdfB64 });
+          usedNative = true;
+          extra.push(head + ' (PDF poori tarah sath me bheji gayi hai)');
+        }
+        var imgs = lv && lv.images ? lv.images : [];
+        if (f.kind === 'pdf' && usedNative) imgs = [];
+        if (imgs.length && imgLeft > 0) {
+          var use = imgs;
+          if (use.length > imgLeft) {
+            var pick = [];
+            for (var k = 0; k < imgLeft; k++) pick.push(use[Math.floor((k + 0.5) * use.length / imgLeft)]);
+            use = pick;
+          }
+          use.forEach(function (im) { t.images.push(im); });
+          imgLeft -= use.length;
+          if (f.kind === 'video') extra.push(head + ' — upar ' + use.length + ' frames hain jo video me barabar gap se liye gaye.');
+          else if (f.kind === 'pdf') extra.push(head + ' — scanned PDF ke pehle pages image ban kar upar hain.');
+        } else if ((f.kind === 'image' || f.kind === 'video') && !(lv && lv.images && lv.images.length)) {
+          extra.push(head + ' (ye purani image/video ab available nahi hai)');
+        }
+        if (f.text && !usedNative) {
+          var txt = (lv && lv.text) || f.text;
+          if (txt.length > charLeft) { txt = txt.slice(0, Math.max(0, charLeft)); truncated = true; }
+          charLeft -= txt.length;
+          if (txt) extra.push(head + (f.kind === 'video' || f.kind === 'audio' ? ' transcript:' : ' content:') + '\n' + txt + (truncated ? '\n[...baaki hissa limit ki wajah se nahi bheja]' : ''));
+        } else if (!usedNative && f.kind !== 'image' && f.kind !== 'video' && !imgs.length) {
+          extra.push(head + ' (iska text nikal nahi paya)');
+        }
+      });
+      t.text = (extra.length ? extra.join('\n\n') + '\n\n' : '') + (t.text || '');
+      if (t.images.length) hasImages = true;
+    }
+    return { turns: turns, truncated: truncated, hasImages: hasImages };
+  }
+
+  /* ----- tray ----- */
+  function renderTray() {
+    var tray = $('attachTray');
+    tray.textContent = '';
+    tray.hidden = !attachments.length;
+    attachments.forEach(function (a) {
+      var c = el('div', 'att-chip' + (a.status === 'busy' ? ' busy' : '') + (a.status === 'err' ? ' err' : ''));
+      if (a.thumb) { var t = el('img', 'thumb'); t.src = a.thumb; t.alt = ''; c.appendChild(t); }
+      else c.appendChild(el('div', 'thumb', ICON_FOR[a.kind] || '📄'));
+      var meta = el('div', 'meta');
+      meta.appendChild(el('span', 'nm', a.name));
+      meta.appendChild(el('span', 'st', a.status === 'err' ? (a.error || 'Error') : a.status === 'busy' ? (a.note || 'Process ho raha hai') : (a.note || 'Ready ✓')));
+      c.appendChild(meta);
+      var rm = el('button', 'rm', '×');
+      rm.type = 'button';
+      rm.setAttribute('aria-label', a.name + ' hatao');
+      rm.addEventListener('click', function () {
+        attachments = attachments.filter(function (x) { return x !== a; });
+        renderTray();
+        updateSendBtn();
+      });
+      c.appendChild(rm);
+      tray.appendChild(c);
+    });
+    updateSendBtn();
+  }
+
+  /* ----- helpers: image / zip / pdf / video ----- */
+  function b64Of(dataUrl) { return dataUrl.slice(dataUrl.indexOf(',') + 1); }
+  function loadImageEl(file) {
+    return new Promise(function (resolve, reject) {
+      var u = URL.createObjectURL(file);
+      var im = new Image();
+      im.onload = function () { URL.revokeObjectURL(u); resolve(im); };
+      im.onerror = function () { URL.revokeObjectURL(u); reject(new Error('Ye image format browser nahi khol pa raha (HEIC ho to JPG/PNG me badlo).')); };
+      im.src = u;
+    });
+  }
+  function scaleToJpeg(src, sw, sh, maxSide, q) {
+    var r = Math.min(1, maxSide / Math.max(sw, sh));
+    var w = Math.max(1, Math.round(sw * r)), h = Math.max(1, Math.round(sh * r));
+    var cv = document.createElement('canvas');
+    cv.width = w; cv.height = h;
+    var cx = cv.getContext('2d');
+    cx.fillStyle = '#fff';
+    cx.fillRect(0, 0, w, h);
+    cx.drawImage(src, 0, 0, w, h);
+    return cv.toDataURL('image/jpeg', q);
+  }
+
+  function inflateRaw(bytes) {
+    if (typeof DecompressionStream === 'undefined') return Promise.reject(new Error('Is browser me document kholne ki suvidha nahi hai — Chrome/Edge/Safari ka naya version use karo.'));
+    var ds = new DecompressionStream('deflate-raw');
+    return new Response(new Blob([bytes]).stream().pipeThrough(ds)).arrayBuffer();
+  }
+  function readZip(buf) {
+    var dv = new DataView(buf), u8 = new Uint8Array(buf);
+    var eocd = -1;
+    for (var i = buf.byteLength - 22; i >= Math.max(0, buf.byteLength - 65557); i--) {
+      if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+    }
+    if (eocd < 0) throw new Error('File sahi zip/document format me nahi hai.');
+    var count = dv.getUint16(eocd + 10, true), off = dv.getUint32(eocd + 16, true);
+    var entries = {};
+    for (var n = 0; n < count; n++) {
+      if (dv.getUint32(off, true) !== 0x02014b50) break;
+      var comp = dv.getUint16(off + 10, true), csz = dv.getUint32(off + 20, true);
+      var nl = dv.getUint16(off + 28, true), el_ = dv.getUint16(off + 30, true), cl = dv.getUint16(off + 32, true);
+      var lho = dv.getUint32(off + 42, true);
+      var name = new TextDecoder().decode(u8.subarray(off + 46, off + 46 + nl));
+      entries[name] = { comp: comp, csz: csz, lho: lho };
+      off += 46 + nl + el_ + cl;
+    }
+    function read(name) {
+      var e = entries[name];
+      if (!e) return Promise.resolve('');
+      var ln = dv.getUint16(e.lho + 26, true), le = dv.getUint16(e.lho + 28, true);
+      var start = e.lho + 30 + ln + le;
+      var raw = u8.subarray(start, start + e.csz);
+      var p = e.comp === 0 ? Promise.resolve(raw) : inflateRaw(raw);
+      return p.then(function (b) { return new TextDecoder('utf-8').decode(b); });
+    }
+    return { names: Object.keys(entries), read: read };
+  }
+  function xmlDecode(s) {
+    return s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'")
+      .replace(/&#(\d+);/g, function (_, d) { return String.fromCharCode(+d); }).replace(/&amp;/g, '&');
+  }
+  function numSort(a, b) { return (parseInt(a.replace(/\D+/g, ''), 10) || 0) - (parseInt(b.replace(/\D+/g, ''), 10) || 0); }
+  function colIndex(ref) {
+    var m = /^([A-Z]+)/.exec(ref) || [];
+    var s = m[1] || 'A', n = 0;
+    for (var i = 0; i < s.length; i++) n = n * 26 + (s.charCodeAt(i) - 64);
+    return n - 1;
+  }
+  function extractOffice(file) {
+    return file.arrayBuffer().then(function (buf) {
+      var z = readZip(buf);
+      var ext = (file.name.split('.').pop() || '').toLowerCase();
+      if (ext === 'docx') {
+        return z.read('word/document.xml').then(function (xml) {
+          var out = '', re = /<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>|<\/w:p>|<w:tab\/>|<w:br\/>/g, m;
+          while ((m = re.exec(xml))) {
+            if (m[1] != null) out += xmlDecode(m[1]);
+            else if (m[0] === '<w:tab/>') out += '\t';
+            else out += '\n';
+          }
+          return out.replace(/\n{3,}/g, '\n\n').trim();
+        });
+      }
+      if (ext === 'pptx') {
+        var slides = z.names.filter(function (n) { return /^ppt\/slides\/slide\d+\.xml$/.test(n); }).sort(numSort);
+        return slides.reduce(function (pr, name, idx) {
+          return pr.then(function (acc) {
+            return z.read(name).then(function (xml) {
+              var out = '', re = /<a:t>([^<]*)<\/a:t>|<\/a:p>/g, m;
+              while ((m = re.exec(xml))) out += m[1] != null ? xmlDecode(m[1]) : '\n';
+              return acc + '--- Slide ' + (idx + 1) + ' ---\n' + out.replace(/\n{2,}/g, '\n').trim() + '\n\n';
+            });
+          });
+        }, Promise.resolve('')).then(function (t) { return t.trim(); });
+      }
+      if (ext === 'xlsx') {
+        return z.read('xl/sharedStrings.xml').then(function (ss) {
+          var strings = [], re = /<si>([\s\S]*?)<\/si>/g, m;
+          while ((m = re.exec(ss))) {
+            var t = '', r2 = /<t(?:\s[^>]*)?>([^<]*)<\/t>/g, mm;
+            while ((mm = r2.exec(m[1]))) t += mm[1];
+            strings.push(xmlDecode(t));
+          }
+          var sheets = z.names.filter(function (n) { return /^xl\/worksheets\/sheet\d+\.xml$/.test(n); }).sort(numSort);
+          return sheets.reduce(function (pr, name, idx) {
+            return pr.then(function (acc) {
+              return z.read(name).then(function (xml) {
+                var rows = [], rr = /<row[^>]*>([\s\S]*?)<\/row>/g, rm;
+                while ((rm = rr.exec(xml)) && rows.length < 3000) {
+                  var cells = [], cr = /<c\s([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g, cm;
+                  while ((cm = cr.exec(rm[1]))) {
+                    var attrs = cm[1], inner = cm[2] || '';
+                    var ref = /r="([A-Z]+\d+)"/.exec(attrs);
+                    var type = /t="(\w+)"/.exec(attrs);
+                    var v = /<v>([^<]*)<\/v>/.exec(inner), val = '';
+                    if (type && type[1] === 's' && v) val = strings[+v[1]] || '';
+                    else if (type && type[1] === 'inlineStr') { var is = /<t(?:\s[^>]*)?>([^<]*)<\/t>/.exec(inner); val = is ? xmlDecode(is[1]) : ''; }
+                    else if (v) val = xmlDecode(v[1]);
+                    if (ref) cells[colIndex(ref[1])] = val;
+                  }
+                  var line = [];
+                  for (var c = 0; c < cells.length; c++) line.push(cells[c] == null ? '' : cells[c]);
+                  rows.push(line.join('\t'));
+                }
+                return acc + '--- Sheet ' + (idx + 1) + ' ---\n' + rows.join('\n') + '\n\n';
+              });
+            });
+          }, Promise.resolve('')).then(function (t) { return t.trim(); });
+        });
+      }
+      throw new Error('Ye document format support nahi hai.');
+    });
+  }
+
+  var pdfLibPromise = null;
+  function loadPdfJs() {
+    if (!pdfLibPromise) {
+      pdfLibPromise = import('./vendor/pdf.min.mjs').then(function (lib) {
+        lib.GlobalWorkerOptions.workerSrc = new URL('vendor/pdf.worker.min.mjs', document.baseURI).href;
+        return lib;
+      }).catch(function (e) { pdfLibPromise = null; throw e; });
+    }
+    return pdfLibPromise;
+  }
+  function extractPdf(file, buf) {
+    return loadPdfJs().then(function (lib) {
+      return lib.getDocument({ data: new Uint8Array(buf.slice(0)) }).promise;
+    }).then(function (doc) {
+      var pages = Math.min(doc.numPages, 100), text = '', i = 1;
+      function nextPage() {
+        if (i > pages || text.length > LIMITS.textLive) return Promise.resolve();
+        var pn = i++;
+        return doc.getPage(pn).then(function (pg) { return pg.getTextContent(); }).then(function (tc) {
+          var t = '';
+          tc.items.forEach(function (it) { t += it.str + (it.hasEOL ? '\n' : ' '); });
+          t = t.replace(/[ \t]+\n/g, '\n').trim();
+          if (t) text += '\n--- Page ' + pn + ' ---\n' + t + '\n';
+        }).then(nextPage);
+      }
+      return nextPage().then(function () {
+        var res = { text: text.trim().slice(0, LIMITS.textLive), pages: doc.numPages, images: [] };
+        if (text.replace(/--- Page \d+ ---|\s/g, '').length >= 12) return res;
+        // scanned PDF: render first pages as images
+        var count = Math.min(doc.numPages, 3), k = 1;
+        function renderNext() {
+          if (k > count) return Promise.resolve(res);
+          var pn = k++;
+          return doc.getPage(pn).then(function (pg) {
+            var vp0 = pg.getViewport({ scale: 1 });
+            var scale = Math.min(2, 1400 / Math.max(vp0.width, vp0.height));
+            var vp = pg.getViewport({ scale: scale });
+            var cv = document.createElement('canvas');
+            cv.width = Math.round(vp.width); cv.height = Math.round(vp.height);
+            var cx = cv.getContext('2d');
+            cx.fillStyle = '#fff'; cx.fillRect(0, 0, cv.width, cv.height);
+            return pg.render({ canvasContext: cx, viewport: vp, canvas: cv }).promise.then(function () {
+              res.images.push({ mime: 'image/jpeg', b64: b64Of(cv.toDataURL('image/jpeg', 0.82)) });
+            });
+          }).then(renderNext);
+        }
+        return renderNext();
+      });
+    });
+  }
+
+  function videoFrames(file, n) {
+    return new Promise(function (resolve, reject) {
+      var url = URL.createObjectURL(file);
+      var v = document.createElement('video');
+      v.muted = true; v.playsInline = true; v.preload = 'auto';
+      var finished = false;
+      function end(err, val) {
+        if (finished) return;
+        finished = true;
+        URL.revokeObjectURL(url);
+        v.removeAttribute('src');
+        try { v.load(); } catch (e) { /* ignore */ }
+        if (err) reject(err); else resolve(val);
+      }
+      var guard = setTimeout(function () { end(new Error('Video process karne me bahut der lagi.')); }, 60000);
+      v.onerror = function () { clearTimeout(guard); end(new Error('Ye video format browser nahi khol pa raha (MP4/WebM try karo).')); };
+      v.onloadedmetadata = function () {
+        var dur = isFinite(v.duration) && v.duration > 0 ? v.duration : 1;
+        var frames = [], thumb = '', i = 0;
+        function seekNext() {
+          if (i >= n) { clearTimeout(guard); end(null, { frames: frames, duration: dur, thumb: thumb }); return; }
+          var t = Math.min(dur - 0.05, dur * (i + 0.5) / n);
+          i++;
+          var done = false;
+          var to = setTimeout(function () { if (!done) { done = true; seekNext(); } }, 8000);
+          v.onseeked = function () {
+            if (done) return;
+            done = true; clearTimeout(to);
+            try {
+              var w = v.videoWidth, h = v.videoHeight;
+              if (w && h) {
+                frames.push({ mime: 'image/jpeg', b64: b64Of(scaleToJpeg(v, w, h, 1024, 0.8)) });
+                if (!thumb) thumb = scaleToJpeg(v, w, h, 120, 0.6);
+              }
+            } catch (e) { /* skip frame */ }
+            seekNext();
+          };
+          try { v.currentTime = Math.max(0, t); } catch (e) { done = true; clearTimeout(to); seekNext(); }
+        }
+        seekNext();
+      };
+      v.src = url;
+    }).then(function (r) {
+      if (!r.frames.length) throw new Error('Video se frame nahi nikal paya.');
+      return r;
+    });
+  }
+
+  /* ----- Groq Whisper (speech to text) ----- */
+  function sttError(e) {
+    if (e && e.isApi) {
+      if (e.status === 401) return 'Groq key galat hai (Whisper).';
+      if (e.status === 413) return 'Audio file bahut badi hai (free tier me 25MB tak).';
+      if (e.status === 429) return 'Groq ki rate limit lag gayi — thodi der baad dobara bolo.';
+      return 'Groq Whisper error: ' + (e.message || e.status);
+    }
+    if (e instanceof TypeError) return 'Network error — internet check karo.';
+    return (e && e.message) || 'Transcribe nahi ho paya.';
+  }
+  function groqTranscribe(blob, filename, withLang) {
+    var key = (settings.groqKey || '').trim();
+    if (!key) return Promise.reject(new Error('Audio/mic ke liye Settings me Groq API key chahiye (Whisper).'));
+    var fd = new FormData();
+    fd.append('file', blob, filename || 'audio.webm');
+    fd.append('model', (settings.groqSttModel || DEFAULTS.groqSttModel).trim());
+    fd.append('response_format', 'json');
+    fd.append('temperature', '0');
+    if (withLang) {
+      var lg = whisperLang();
+      fd.append('language', lg);
+      if (lg === 'hi') fd.append('prompt', 'नमस्ते, यह हिंदी और English मिली हुई बातचीत है।');
+    }
+    return fetch(GROQ_BASE + '/audio/transcriptions', { method: 'POST', headers: { authorization: 'Bearer ' + key }, body: fd })
+      .then(function (res) {
+        if (!res.ok) {
+          return res.text().then(function (t) {
+            var msg = '';
+            try { var j = JSON.parse(t); msg = (j.error && j.error.message) || ''; } catch (e) { msg = ''; }
+            throw ApiError(msg, res.status);
+          });
+        }
+        return res.json();
+      }).then(function (j) { return String((j && j.text) || '').trim(); });
+  }
+
+  /* ----- process one picked file ----- */
+  function addFiles(list) {
+    var arr = Array.prototype.slice.call(list || []);
+    if (!arr.length) return;
+    if (attachments.length + arr.length > 10) { toast('Ek baar me 10 file tak jod sakte ho.'); arr = arr.slice(0, Math.max(0, 10 - attachments.length)); }
+    arr.forEach(function (file) {
+      var a = { id: uid(), name: file.name || 'file', size: file.size, mime: file.type || '', kind: 'text', status: 'busy', note: 'Padh raha hoon…' };
+      attachments.push(a);
+      renderTray();
+      processFile(a, file).then(function () {
+        a.status = 'ready';
+      }).catch(function (e) {
+        a.status = 'err';
+        a.error = (e && e.message) || 'File nahi khul paayi';
+      }).then(function () { renderTray(); });
+    });
+  }
+
+  function processFile(a, file) {
+    var name = a.name, type = (file.type || '').toLowerCase();
+    if (file.size > LIMITS.maxFile) return Promise.reject(new Error('File bahut badi hai (200MB se kam rakho).'));
+    if (type.indexOf('image/') === 0) {
+      a.kind = 'image';
+      return loadImageEl(file).then(function (im) {
+        var w = im.naturalWidth, h = im.naturalHeight;
+        a.images = [{ mime: 'image/jpeg', b64: b64Of(scaleToJpeg(im, w, h, 1568, 0.85)) }];
+        a.thumb = scaleToJpeg(im, w, h, 160, 0.6);
+        a.note = w + '×' + h;
+      });
+    }
+    if (type.indexOf('video/') === 0) {
+      a.kind = 'video';
+      return videoFrames(file, 6).then(function (r) {
+        a.images = r.frames;
+        a.thumb = r.thumb;
+        a.note = Math.round(r.duration) + ' sec · ' + r.frames.length + ' frames';
+        var key = (settings.groqKey || '').trim();
+        if (!key) { a.note += ' (awaaz ke liye Groq key chahiye)'; return; }
+        if (file.size > 24 * 1024 * 1024) { a.note += ' (awaaz skip: 25MB se badi)'; return; }
+        a.status = 'busy'; a.note = 'Awaaz transcribe ho rahi hai…'; renderTray();
+        return groqTranscribe(file, name, false).then(function (t) {
+          if (t) a.text = t;
+          a.note = Math.round(r.duration) + ' sec · ' + r.frames.length + ' frames' + (t ? ' + transcript' : '');
+        }).catch(function () { a.note = Math.round(r.duration) + ' sec · ' + r.frames.length + ' frames (transcript nahi ban paya)'; });
+      });
+    }
+    if (type.indexOf('audio/') === 0 || /\.(mp3|wav|m4a|ogg|opus|flac|aac|webm)$/i.test(name) && type.indexOf('video/') !== 0 && !TEXT_EXT.test(name)) {
+      a.kind = 'audio';
+      if (!(settings.groqKey || '').trim()) return Promise.reject(new Error('Audio ke liye Settings me Groq key daalo (Whisper).'));
+      if (file.size > 24 * 1024 * 1024) return Promise.reject(new Error('Audio 25MB se chhoti honi chahiye (free tier).'));
+      a.note = 'Transcribe ho raha hai…';
+      return groqTranscribe(file, name, false).then(function (t) {
+        if (!t) throw new Error('Audio me koi awaaz nahi mili.');
+        a.text = t;
+        a.note = t.length + ' akshar';
+      });
+    }
+    if (type === 'application/pdf' || /\.pdf$/i.test(name)) {
+      a.kind = 'pdf';
+      return file.arrayBuffer().then(function (buf) {
+        var native = file.size <= LIMITS.nativePdf;
+        if (native) {
+          var bin = '', u8 = new Uint8Array(buf), CH = 0x8000;
+          for (var i = 0; i < u8.length; i += CH) bin += String.fromCharCode.apply(null, u8.subarray(i, i + CH));
+          a.pdfB64 = btoa(bin);
+        }
+        return extractPdf(file, buf).then(function (r) {
+          a.text = r.text;
+          if (r.images.length) a.images = r.images;
+          a.note = r.pages + ' pages' + (r.images.length ? ' · scanned' : '');
+        }).catch(function (e) {
+          if (!a.pdfB64) throw new Error('PDF padh nahi paya: ' + ((e && e.message) || 'unknown error'));
+          a.note = 'PDF (sirf Claude/Gemini ke liye)';
+        });
+      });
+    }
+    if (/\.(docx|pptx|xlsx)$/i.test(name)) {
+      a.kind = 'doc';
+      return extractOffice(file).then(function (t) {
+        if (!t) throw new Error('Document me text nahi mila.');
+        a.text = t.slice(0, LIMITS.textLive);
+        a.note = t.length + ' akshar';
+      });
+    }
+    if (/\.(doc|xls|ppt)$/i.test(name)) return Promise.reject(new Error('Purana .doc/.xls/.ppt format support nahi — .docx/.xlsx/.pptx ya PDF me save karke bhejo.'));
+    if (type.indexOf('text/') === 0 || TEXT_EXT.test(name) || /json|xml|javascript/.test(type)) {
+      a.kind = 'text';
+      return file.text().then(function (t) {
+        if (t.indexOf('\u0000') !== -1) throw new Error('Ye text file nahi lagti (binary hai).');
+        if (!t.trim()) throw new Error('File khaali hai.');
+        a.text = t.slice(0, LIMITS.textLive);
+        a.note = t.length + ' akshar';
+      });
+    }
+    return Promise.reject(new Error('Ye file type support nahi hai.'));
+  }
+
+  /* ----- camera ----- */
+  var cam = { stream: null, facing: 'environment', shots: 0 };
+  function stopCam() {
+    if (cam.stream) { cam.stream.getTracks().forEach(function (t) { t.stop(); }); cam.stream = null; }
+    $('camVideo').srcObject = null;
+  }
+  function startCam() {
+    stopCam();
+    var msg = $('camMsg');
+    msg.hidden = true;
+    return navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: cam.facing }, width: { ideal: 1920 } }, audio: false })
+      .then(function (s) { cam.stream = s; $('camVideo').srcObject = s; })
+      .catch(function (e) {
+        msg.hidden = false;
+        msg.textContent = (e && (e.name === 'NotAllowedError' || e.name === 'SecurityError'))
+          ? 'Camera ki permission do: browser ke address bar me camera allow karo.'
+          : 'Camera nahi mil paya. (Camera sirf https ya localhost par chalta hai.)';
+      });
+  }
+  function openCam() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      var inp = document.createElement('input');
+      inp.type = 'file'; inp.accept = 'image/*'; inp.setAttribute('capture', 'environment');
+      inp.onchange = function () { addFiles(inp.files); };
+      inp.click();
+      return;
+    }
+    cam.shots = 0;
+    var d = $('camDlg');
+    if (!d.open) { if (d.showModal) d.showModal(); else d.setAttribute('open', ''); }
+    startCam();
+  }
+  function closeCam() {
+    stopCam();
+    var d = $('camDlg');
+    if (d.open) { if (d.close) d.close(); else d.removeAttribute('open'); }
+  }
+  $('camBtn').addEventListener('click', openCam);
+  $('camClose').addEventListener('click', closeCam);
+  $('camDone').addEventListener('click', closeCam);
+  $('camDlg').addEventListener('close', stopCam);
+  $('camFlip').addEventListener('click', function () { cam.facing = cam.facing === 'environment' ? 'user' : 'environment'; startCam(); });
+  $('camShot').addEventListener('click', function () {
+    var v = $('camVideo');
+    if (!cam.stream || !v.videoWidth) { toast('Camera abhi tayyar nahi hai.'); return; }
+    var cv = document.createElement('canvas');
+    cv.width = v.videoWidth; cv.height = v.videoHeight;
+    cv.getContext('2d').drawImage(v, 0, 0);
+    cv.toBlob(function (blob) {
+      if (!blob) { toast('Photo nahi li ja saki.'); return; }
+      cam.shots++;
+      var f = new File([blob], 'camera-' + Date.now().toString(36) + '.jpg', { type: 'image/jpeg' });
+      addFiles([f]);
+      toast('Photo jod di ✓ (' + cam.shots + ')');
+    }, 'image/jpeg', 0.92);
+  });
+
+  /* ----- pick / drop / paste ----- */
+  $('attachBtn').addEventListener('click', function () { $('fileInput').click(); });
+  $('fileInput').addEventListener('change', function () { addFiles($('fileInput').files); $('fileInput').value = ''; });
+  ['dragenter', 'dragover'].forEach(function (ev) {
+    document.addEventListener(ev, function (e) {
+      if (e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types || [], 'Files') !== -1) { e.preventDefault(); els.composer.classList.add('drag'); }
+    });
+  });
+  ['dragleave', 'drop'].forEach(function (ev) {
+    document.addEventListener(ev, function (e) {
+      if (ev === 'dragleave' && e.relatedTarget) return;
+      els.composer.classList.remove('drag');
+      if (ev === 'drop' && e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) { e.preventDefault(); addFiles(e.dataTransfer.files); }
+    });
+  });
+  els.input.addEventListener('paste', function (e) {
+    var items = (e.clipboardData && e.clipboardData.files) || [];
+    if (items.length) { e.preventDefault(); addFiles(items); }
+  });
+
+  /* =====================================================================
+     Recording (Groq Whisper mic + assistant) and voice-clone wizard
+     ===================================================================== */
+  var sharedStream = null;
+  function canRecord() { return !!(window.MediaRecorder && navigator.mediaDevices && navigator.mediaDevices.getUserMedia); }
+  function useGroqStt() { return settings.sttEngine === 'groq' && !!(settings.groqKey || '').trim() && canRecord(); }
+  function getMicStream() {
+    if (sharedStream && sharedStream.getTracks().some(function (t) { return t.readyState === 'live'; })) return Promise.resolve(sharedStream);
+    return navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
+      .then(function (s) { sharedStream = s; return s; });
+  }
+  function releaseMic() {
+    if (sharedStream) { sharedStream.getTracks().forEach(function (t) { t.stop(); }); sharedStream = null; }
+  }
+  function pickAudioMime() {
+    var c = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
+    for (var i = 0; i < c.length; i++) {
+      try { if (MediaRecorder.isTypeSupported(c[i])) return c[i]; } catch (e) { /* ignore */ }
+    }
+    return '';
+  }
+  function extForMime(m) { return /mp4|aac/.test(m || '') ? 'm4a' : /ogg/.test(m || '') ? 'ogg' : 'webm'; }
+
+  // Records one utterance. o: { vad, silenceMs, noSpeechMs, maxMs, stream, onDone(blob, reason) }
+  // reason: 'speech' | 'nospeech' | 'error' | 'max'
+  function recordUtterance(o) {
+    var ctl = {}, done = false, rec = null, chunks = [], ctx = null, timer = null, wantStop = false, stopReason = 'speech';
+    var started = Date.now(), noise = 0, noiseN = 0, heard = false, speechStart = 0, lastVoice = 0;
+    var mime = pickAudioMime();
+    function cleanup() { clearInterval(timer); clearTimeout(timer); try { if (ctx) ctx.close(); } catch (e) { /* ignore */ } ctx = null; }
+    function finishWith(blob, reason) { if (done) return; done = true; cleanup(); o.onDone(blob, reason); }
+    function stopRec(reason) {
+      stopReason = reason;
+      try { if (rec && rec.state !== 'inactive') rec.stop(); else finishWith(null, 'error'); } catch (e) { finishWith(null, 'error'); }
+    }
+    ctl.cancel = function () {
+      if (done) return;
+      done = true; cleanup(); wantStop = true;
+      try { if (rec) { rec.onstop = null; if (rec.state !== 'inactive') rec.stop(); } } catch (e) { /* ignore */ }
+    };
+    ctl.finish = function () { if (done) return; if (!rec) { wantStop = true; return; } stopRec('speech'); };
+    getMicStream().then(function (stream) {
+      if (done) return;
+      try { rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined); }
+      catch (e) { finishWith(null, 'error'); return; }
+      rec.ondataavailable = function (e) { if (e.data && e.data.size) chunks.push(e.data); };
+      rec.onstop = function () {
+        if (done) return;
+        var blob = chunks.length ? new Blob(chunks, { type: rec.mimeType || mime || 'audio/webm' }) : null;
+        if (stopReason === 'nospeech') blob = null;
+        finishWith(blob, stopReason);
+      };
+      rec.start(250);
+      if (wantStop) { stopRec('speech'); return; }
+      if (o.vad) {
+        var AC = window.AudioContext || window.webkitAudioContext;
+        try {
+          ctx = new AC();
+          if (ctx.resume) ctx.resume();
+          var src = ctx.createMediaStreamSource(stream);
+          var an = ctx.createAnalyser();
+          an.fftSize = 1024;
+          src.connect(an);
+          var buf = new Float32Array(an.fftSize);
+          timer = setInterval(function () {
+            an.getFloatTimeDomainData(buf);
+            var sum = 0;
+            for (var i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+            var rms = Math.sqrt(sum / buf.length), now = Date.now(), el2 = now - started;
+            if (el2 < 450) { noise += rms; noiseN++; return; }
+            var floor = noiseN ? noise / noiseN : 0.005;
+            var thr = Math.max(0.018, floor * 3);
+            if (rms > thr) { lastVoice = now; if (!heard) { heard = true; speechStart = now; } }
+            if (heard && now - lastVoice > (o.silenceMs || 1100)) {
+              if (lastVoice - speechStart > 300) stopRec('speech');
+              else heard = false; // just a click / blip
+            } else if (!heard && el2 > (o.noSpeechMs || 9000)) stopRec('nospeech');
+            else if (el2 > (o.maxMs || 30000)) stopRec(heard ? 'speech' : 'nospeech');
+          }, 60);
+        } catch (e) { /* no VAD: fall back to max time */ timer = setTimeout(function () { stopRec('speech'); }, o.maxMs || 15000); }
+      } else {
+        timer = setTimeout(function () { stopRec('max'); }, o.maxMs || 120000);
+      }
+    }).catch(function () { finishWith(null, 'error'); });
+    return ctl;
+  }
+
+  /* ----- dictation with Groq Whisper (mic button) ----- */
+  var dict = { ctl: null };
+  function toggleMicGroq() {
+    var btn = $('micBtn');
+    if (dict.ctl) { dict.ctl.finish(); return; }
+    if (busy) return;
+    stopSpeak();
+    var base = els.input.value ? els.input.value.replace(/\s*$/, ' ') : '';
+    btn.classList.add('on');
+    btn.setAttribute('aria-label', 'Sun raha hoon — rokne ke liye dabao');
+    toast('Bolo… khatam hone par mic button dobara dabao.');
+    dict.ctl = recordUtterance({
+      vad: false, maxMs: 120000,
+      onDone: function (blob, reason) {
+        dict.ctl = null;
+        btn.classList.remove('on');
+        btn.setAttribute('aria-label', 'Bolkar likho');
+        releaseMic();
+        if (reason === 'error') { toast('Mic ki permission do: browser ke address bar me mic allow karo.'); return; }
+        if (!blob || blob.size < 1500) { toast('Kuch record nahi hua — dobara bolo.'); return; }
+        toast('Samajh raha hoon…');
+        groqTranscribe(blob, 'speech.' + extForMime(blob.type), true).then(function (t) {
+          if (!t || t.length < 2) { toast('Kuch sunai nahi diya — dobara bolo.'); return; }
+          els.input.value = base + t;
+          autosize();
+          updateSendBtn();
+          if (settings.micAutoSend && !busy) send(els.input.value);
+        }).catch(function (e) { toast(sttError(e)); });
+      }
+    });
+  }
+
+  /* ----- assistant listening with Groq Whisper + silence detection ----- */
+  function listenGroq() {
+    if (asst.rec || busy || !asst.on) return;
+    if (asst.state === 'speaking' || tts.speaker) return; // never listen to our own voice
+    setState('listening');
+    var closed = false;
+    var ctl = recordUtterance({
+      vad: true, silenceMs: 1100, noSpeechMs: 9000, maxMs: 40000,
+      onDone: function (blob, reason) {
+        if (asst.rec === fake) asst.rec = null;
+        if (closed || !asst.on) return;
+        if (reason === 'error') {
+          asst.muted = true;
+          setState('idle', 'Mic nahi mila');
+          toast('Mic ki permission do: browser ke address bar me mic allow karo.');
+          return;
+        }
+        if (!blob || blob.size < 3000) {
+          asst.emptyRuns++;
+          if (asst.emptyRuns > 3) { setState('idle', 'Kaafi der se kuch nahi suna. Dabao aur bolo.'); return; }
+          setTimeout(listen, 200);
+          return;
+        }
+        setState('thinking', 'Samajh raha hoon…');
+        asst.rec = fake;
+        groqTranscribe(blob, 'speech.' + extForMime(blob.type), true).then(function (t) {
+          if (asst.rec === fake) asst.rec = null;
+          if (closed || !asst.on) return;
+          if (t && t.length >= 2) { asst.emptyRuns = 0; handleUtterance(t); return; }
+          asst.emptyRuns++;
+          if (asst.emptyRuns > 3) { setState('idle', 'Kaafi der se kuch nahi suna. Dabao aur bolo.'); return; }
+          setTimeout(listen, 200);
+        }).catch(function (e) {
+          if (asst.rec === fake) asst.rec = null;
+          if (closed || !asst.on) return;
+          toast(sttError(e));
+          setState('idle', 'Dobara bolne ke liye dabao');
+        });
+      }
+    });
+    var fake = {
+      onresult: null, onend: null, onerror: null,
+      abort: function () { closed = true; ctl.cancel(); },
+      stop: function () { ctl.finish(); }
+    };
+    asst.rec = fake;
+  }
+
+  /* ----- model lists (so wrong/old names never block the user) ----- */
+  function fillDatalist(id, names) {
+    var dl = $(id);
+    dl.textContent = '';
+    names.forEach(function (n) { var o = document.createElement('option'); o.value = n; dl.appendChild(o); });
+  }
+  function showChips(boxId, names, target, label) {
+    var box = $(boxId);
+    box.textContent = '';
+    box.appendChild(document.createTextNode(label + ' '));
+    names.slice(0, 40).forEach(function (n) {
+      var b = el('button', 'pill', n);
+      b.type = 'button';
+      b.style.margin = '2px 4px 2px 0';
+      b.addEventListener('click', function () { $(target).value = n; });
+      box.appendChild(b);
+    });
+  }
+  function apiJson(url, headers) {
+    return fetch(url, { headers: headers }).then(function (res) {
+      if (!res.ok) {
+        return res.text().then(function (t) {
+          var msg = '';
+          try { var j = JSON.parse(t); msg = (j.error && j.error.message) || ''; } catch (e) { msg = ''; }
+          throw ApiError(msg, res.status);
+        });
+      }
+      return res.json();
+    });
+  }
+  function loadGroqModels() {
+    var key = $('fQKey').value.trim();
+    var st = $('qModelsState');
+    if (!key) { st.textContent = 'Pehle upar Groq key daalo.'; return; }
+    st.textContent = 'Load ho raha hai…';
+    apiJson(GROQ_BASE + '/models', { authorization: 'Bearer ' + key }).then(function (j) {
+      var ids = ((j && j.data) || []).map(function (m) { return m.id; }).filter(Boolean).sort();
+      var chat = ids.filter(function (id) { return !/whisper|guard|orpheus|tts|safeguard|embed/i.test(id); });
+      var vis = chat.filter(isVisionModel);
+      if (!chat.length) { st.textContent = 'Koi model nahi mila.'; return; }
+      fillDatalist('qModelList', chat);
+      if (vis.length) fillDatalist('qVisionList', vis);
+      showChips('qModelsState', chat, 'fQModel', chat.length + ' models mile ✓ — tap karke Accurate model chuno:');
+      var cur2 = $('fQModel').value.trim();
+      if (cur2 && chat.indexOf(cur2) === -1) toast('Dhyan do: "' + cur2 + '" aapki list me nahi hai — koi aur chuno.');
+    }).catch(function (e) {
+      st.textContent = e && e.status === 401 ? 'Key galat hai.' : ('Load nahi hua: ' + ((e && e.message) || 'network error'));
+    });
+  }
+  function loadGeminiModels() {
+    var key = $('fGKey').value.trim();
+    var st = $('gModelsState');
+    if (!key) { st.textContent = 'Pehle upar Gemini key daalo.'; return; }
+    st.textContent = 'Load ho raha hai…';
+    apiJson('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', { 'x-goog-api-key': key }).then(function (j) {
+      var names = ((j && j.models) || []).filter(function (m) {
+        return (m.supportedGenerationMethods || []).indexOf('generateContent') !== -1;
+      }).map(function (m) { return String(m.name || '').replace(/^models\//, ''); })
+        .filter(function (n) { return n && !/tts|embed|imagen|veo|aqa|image|live|audio|robotics|learnlm/i.test(n); }).sort();
+      if (!names.length) { st.textContent = 'Koi model nahi mila.'; return; }
+      fillDatalist('gModelList', names);
+      showChips('gModelsState', names, 'fGModel', names.length + ' models mile ✓ — tap karke Accurate model chuno:');
+    }).catch(function (e) {
+      st.textContent = (e && (e.status === 400 || e.status === 403)) ? 'Key galat/blocked hai.' : ('Load nahi hua: ' + ((e && e.message) || 'network error'));
+    });
+  }
+  $('loadQModels').addEventListener('click', loadGroqModels);
+  $('loadGModels').addEventListener('click', loadGeminiModels);
+  $('toggleQKey').addEventListener('click', function () {
+    var i = $('fQKey');
+    i.type = i.type === 'password' ? 'text' : 'password';
+    $('toggleQKey').textContent = i.type === 'password' ? 'Dikhao' : 'Chhupao';
+  });
+
+  /* ----- voice clone wizard (ElevenLabs Instant Voice Clone) ----- */
+  var clone = { samples: [], ctl: null, tick: null, t0: 0, busy: false };
+  function fmtSec(s) { s = Math.round(s); return Math.floor(s / 60) + ':' + pad2(s % 60); }
+  function cloneTotal() { return clone.samples.reduce(function (a, s) { return a + s.dur; }, 0); }
+  function renderClone() {
+    var ul = $('cloneList');
+    ul.textContent = '';
+    clone.samples.forEach(function (s, i) {
+      var li = el('li');
+      li.appendChild(el('span', null, '#' + (i + 1) + ' · ' + fmtSec(s.dur)));
+      var au = document.createElement('audio');
+      au.controls = true; au.src = s.url; au.preload = 'none';
+      li.appendChild(au);
+      var rm = el('button', 'btn', 'Hatao');
+      rm.type = 'button';
+      rm.addEventListener('click', function () {
+        URL.revokeObjectURL(s.url);
+        clone.samples = clone.samples.filter(function (x) { return x !== s; });
+        renderClone();
+      });
+      li.appendChild(rm);
+      ul.appendChild(li);
+    });
+    var tot = cloneTotal();
+    $('cloneTotal').textContent = clone.samples.length
+      ? 'Kul recording: ' + fmtSec(tot) + (tot < 30 ? ' — kam se kam 30 second chahiye (behtar 1–3 minute).' : tot < 60 ? ' — chalega, par 1 minute+ se quality behtar hoti hai.' : ' ✓')
+      : 'Abhi koi recording nahi. Behtar clone ke liye kul 1–3 minute saaf awaaz (bina shor ke) chahiye.';
+    $('cloneGo').disabled = clone.busy || tot < 30 || !$('cloneConsent').checked;
+  }
+  function cloneMsg(t, bad) { var m = $('cloneMsg'); m.textContent = t || ''; m.style.color = bad ? 'var(--danger)' : ''; }
+  function openClone() {
+    if (!canRecord()) { toast('Is browser me recording support nahi hai.'); return; }
+    $('cloneKey').value = $('fElKey').value.trim() || settings.elKey || '';
+    $('cloneConsent').checked = false;
+    cloneMsg('');
+    renderClone();
+    var d = $('cloneDlg');
+    if (!d.open) { if (d.showModal) d.showModal(); else d.setAttribute('open', ''); }
+  }
+  function stopCloneRec() {
+    if (clone.ctl) clone.ctl.finish();
+  }
+  function closeClone() {
+    if (clone.ctl) { clone.ctl.cancel(); clone.ctl = null; clearInterval(clone.tick); }
+    releaseMic();
+    $('cloneRec').textContent = '⏺ Record shuru karo';
+    $('cloneRec').classList.remove('danger-outline');
+    clone.samples.forEach(function (s) { URL.revokeObjectURL(s.url); });
+    clone.samples = [];
+    var d = $('cloneDlg');
+    if (d.open) { if (d.close) d.close(); else d.removeAttribute('open'); }
+  }
+  function toggleCloneRec() {
+    if (clone.ctl) { stopCloneRec(); return; }
+    if (clone.busy) return;
+    cloneMsg('');
+    $('cloneRec').textContent = '⏹ Rokho';
+    clone.t0 = Date.now();
+    clone.tick = setInterval(function () { $('cloneTimer').textContent = fmtSec((Date.now() - clone.t0) / 1000); }, 250);
+    clone.ctl = recordUtterance({
+      vad: false, maxMs: 180000,
+      onDone: function (blob, reason) {
+        clearInterval(clone.tick);
+        clone.ctl = null;
+        releaseMic();
+        $('cloneRec').textContent = '⏺ Record shuru karo';
+        $('cloneTimer').textContent = '0:00';
+        if (reason === 'error') { cloneMsg('Mic ki permission do: browser ke address bar me mic allow karo.', true); return; }
+        var dur = (Date.now() - clone.t0) / 1000;
+        if (!blob || dur < 3) { cloneMsg('Recording bahut chhoti thi — dobara karo.', true); return; }
+        clone.samples.push({ blob: blob, url: URL.createObjectURL(blob), dur: dur });
+        renderClone();
+      }
+    });
+  }
+  function elError(e) {
+    var m = (e && e.message) || '';
+    if (e && e.status === 401) return 'ElevenLabs key galat hai.';
+    if (e && (e.status === 402 || /subscription|plan|upgrade|can_not_use_instant|payment/i.test(m))) return 'Aapke ElevenLabs plan me Instant Voice Cloning available nahi hai. Plan upgrade karo ya ElevenLabs me check karo. (' + m + ')';
+    if (e && e.status === 422) return 'Recording ElevenLabs ne accept nahi ki: ' + m;
+    if (e instanceof TypeError) return 'Network error — internet check karo.';
+    return 'Clone nahi ban paya (' + ((e && e.status) || '?') + '): ' + m;
+  }
+  function createClone() {
+    var key = $('cloneKey').value.trim();
+    var name = ($('cloneName').value || 'Meri awaaz').trim().slice(0, 40);
+    if (!$('cloneConsent').checked) { cloneMsg('Pehle checkbox par tick karo.', true); return; }
+    if (!key) { cloneMsg('ElevenLabs API key daalo.', true); return; }
+    if (cloneTotal() < 30) { cloneMsg('Kam se kam 30 second recording chahiye.', true); return; }
+    clone.busy = true;
+    $('cloneGo').disabled = true;
+    cloneMsg('Clone ban raha hai… (kuch second lag sakte hain)');
+    var fd = new FormData();
+    fd.append('name', name || 'Meri awaaz');
+    fd.append('description', 'Kishan 2.0 personal voice');
+    fd.append('remove_background_noise', 'true');
+    clone.samples.forEach(function (s, i) { fd.append('files', s.blob, 'sample' + (i + 1) + '.' + extForMime(s.blob.type)); });
+    fetch(EL_BASE + '/voices/add', { method: 'POST', headers: { 'xi-api-key': key }, body: fd }).then(function (res) {
+      return res.text().then(function (t) {
+        var j = null;
+        try { j = JSON.parse(t); } catch (e) { j = null; }
+        if (!res.ok) {
+          var d = j && j.detail;
+          var msg = typeof d === 'string' ? d : (d && d.message) || (Array.isArray(d) && d[0] && d[0].msg) || '';
+          throw ApiError(msg, res.status);
+        }
+        if (!j || !j.voice_id) throw ApiError('voice_id nahi mila', 500);
+        return j;
+      });
+    }).then(function (j) {
+      settings.elKey = key;
+      settings.elVoiceId = j.voice_id;
+      settings.ttsEngine = 'elevenlabs';
+      persistSettings();
+      $('fElKey').value = key;
+      $('fElVoice').value = j.voice_id;
+      $('fEngine').value = 'elevenlabs';
+      syncVoiceUI();
+      cloneMsg('Ho gaya ✓ Aapki awaaz save ho gayi. Ab har jawab aapki clone awaaz me padha jayega.');
+      toast('Awaaz clone ho gayi ✓');
+      clone.busy = false;
+      renderClone();
+      setTimeout(function () {
+        closeClone();
+        speakText('Namaste! Ab main aapki apni awaaz me bol raha hoon.', ttsOpts());
+      }, 900);
+    }).catch(function (e) {
+      clone.busy = false;
+      renderClone();
+      cloneMsg(elError(e), true);
+    });
+  }
+  $('openClone').addEventListener('click', openClone);
+  $('cloneClose').addEventListener('click', closeClone);
+  $('cloneCancel').addEventListener('click', closeClone);
+  $('cloneDlg').addEventListener('cancel', function () { releaseMic(); });
+  $('cloneRec').addEventListener('click', toggleCloneRec);
+  $('cloneGo').addEventListener('click', createClone);
+  $('cloneConsent').addEventListener('change', renderClone);
+
   /* ---------- voice input (mic) ---------- */
   var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   var rec = null;
@@ -1854,6 +2916,7 @@
 
   function toggleMic() {
     var btn = $('micBtn');
+    if (useGroqStt()) { toggleMicGroq(); return; }
     if (!SR) { toast('Is browser me voice input nahi hai. Chrome, Edge ya Safari use karo.'); return; }
     if (listening && rec) { rec.stop(); return; }
     if (busy) return;

@@ -1,5 +1,5 @@
 /* Kishan 2.0 service worker — app shell offline ke liye. API calls kabhi cache nahi hoti. */
-const CACHE = 'kishan2-shell-v5';
+const CACHE = 'kishan2-shell-v6';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'md.js', 'manifest.webmanifest',
   'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'apple-touch-icon.png', 'favicon.png'];
 

@@ -89,7 +89,15 @@
           <button id="modeAcc" class="pill" type="button" title="Dhyan se soch kar sahi jawab (bada model)">Accurate</button>
         </div>
         <form id="composer" class="composer">
+          <div id="attachTray" class="attach-tray" hidden></div>
           <textarea id="input" rows="1" placeholder="Kishan 2.0 se kuch bhi kaho…" aria-label="Message likho" maxlength="100000"></textarea>
+          <button id="attachBtn" class="mic" type="button" aria-label="File jodo (photo, video, PDF, document, audio)" title="Photo / video / PDF / document / audio jodo">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5 12.5 20a5.5 5.5 0 0 1-8-8l9-9a3.7 3.7 0 0 1 5.2 5.2l-9 9a1.9 1.9 0 0 1-2.7-2.7l8.3-8.3"/></svg>
+          </button>
+          <button id="camBtn" class="mic" type="button" aria-label="Camera kholo" title="Camera se photo / document scan karo">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.5"/></svg>
+          </button>
+          <input id="fileInput" type="file" multiple hidden accept="image/*,video/*,audio/*,application/pdf,.pdf,.txt,.md,.csv,.tsv,.json,.xml,.html,.htm,.css,.js,.ts,.py,.java,.c,.cpp,.cs,.go,.rs,.php,.rb,.sql,.yaml,.yml,.log,.docx,.pptx,.xlsx">
           <button id="micBtn" class="mic" type="button" aria-label="Bolkar likho">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
           </button>
@@ -99,6 +107,66 @@
       </footer>
     </main>
   </div>
+
+  <dialog id="camDlg" class="settings cam-dlg">
+    <div class="settings-form">
+      <div class="settings-head">
+        <h2>Camera</h2>
+        <button id="camClose" class="icon-btn" type="button" aria-label="Band karo">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+      <div class="settings-body">
+        <video id="camVideo" class="cam-video" playsinline muted autoplay></video>
+        <p id="camMsg" class="note" hidden></p>
+        <div class="row wrap cam-actions">
+          <button id="camFlip" class="btn" type="button">Camera badlo</button>
+          <button id="camShot" class="btn primary" type="button">📸 Photo lo</button>
+          <button id="camDone" class="btn" type="button">Ho gaya</button>
+        </div>
+        <small class="note">Document scan karna ho to page ko seedha, achhi roshni me rakho. Jitni photo lo sab message ke saath jayengi.</small>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="cloneDlg" class="settings">
+    <div class="settings-form">
+      <div class="settings-head">
+        <h2>Meri awaaz clone karo</h2>
+        <button id="cloneClose" class="icon-btn" type="button" aria-label="Band karo">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+      <div class="settings-body">
+        <p class="note">Ye wizard aapki recording ElevenLabs ko bhejkar "Instant Voice Clone" banata hai, phir app apne aap us awaaz me jawab padhti hai. Isme ElevenLabs API key chahiye (Instant cloning aam taur par unke paid plan me milti hai — apna plan check kar lena).</p>
+        <label class="check"><input id="cloneConsent" type="checkbox"> <span>Ye meri apni awaaz hai (ya mere paas iski likhit ijazat hai). Main samajhta hoon ki recording ElevenLabs ke servers par jayegi.</span></label>
+        <label class="field">
+          <span>ElevenLabs API key</span>
+          <input id="cloneKey" type="password" placeholder="sk_..." autocomplete="off" spellcheck="false">
+        </label>
+        <label class="field">
+          <span>Awaaz ka naam</span>
+          <input id="cloneName" value="Meri awaaz" maxlength="40" autocomplete="off">
+        </label>
+        <div class="clone-script">
+          <b>Ye text shaant jagah par saaf awaaz me padho (1–2 minute, kai baar record kar sakte ho):</b>
+          <p id="cloneScript">Namaste, main apne personal assistant Kishan 2.0 ke liye apni awaaz record kar raha hoon. Aaj mausam bahut suhana hai, aur mujhe subah ki chai ke saath purane gaane sunna pasand hai. Kabhi main tez bolta hoon, kabhi dheere, aur kabhi sawaal poochte hue — kya aapne khaana khaya? Chaliye, ab kuch kaam shuru karte hain. Ek, do, teen, chaar, paanch. This is also my English voice: the quick brown fox jumps over the lazy dog, and I am speaking at a natural pace. Dhanyavaad, milte hain agli baar.</p>
+        </div>
+        <div class="row wrap">
+          <button id="cloneRec" class="btn primary" type="button">⏺ Record shuru karo</button>
+          <span id="cloneTimer" class="note">0:00</span>
+        </div>
+        <ul id="cloneList" class="clone-list"></ul>
+        <small id="cloneTotal" class="note">Abhi koi recording nahi. Behtar clone ke liye kul 1–3 minute saaf awaaz (bina shor ke) chahiye.</small>
+        <div class="row wrap">
+          <button id="cloneGo" class="btn primary" type="button" disabled>Clone banao</button>
+          <button id="cloneCancel" class="btn" type="button">Cancel</button>
+        </div>
+        <p id="cloneMsg" class="note" role="status"></p>
+        <small class="note">Dhyan rakho: clone aapki awaaz jaisi hogi, par "100% original" ki guarantee koi service nahi deti. Ye app sirf aapki awaaz me bolta hai — par "sirf meri awaaz se hi kaam karo" (speaker lock) browser me bharosemand tareeke se possible nahi hai; uske liye upar Privacy passcode lock use karo.</small>
+      </div>
+    </div>
+  </dialog>
 
   <dialog id="settings" class="settings">
     <form method="dialog" id="settingsForm" class="settings-form">
@@ -117,6 +185,7 @@
             <select id="fProvider">
               <option value="anthropic">Claude (Anthropic) — paid API key</option>
               <option value="gemini">Gemini (Google) — free tier available</option>
+              <option value="groq">Groq — free key, bahut tez (Llama, Qwen, GPT-OSS)</option>
             </select>
           </label>
 
@@ -170,6 +239,51 @@
               <input id="fGFastModel" list="gModelList" placeholder="gemini-3.6-flash" autocomplete="off" spellcheck="false">
               <small>"Fast" mode ke liye model.</small>
             </label>
+            <div class="row wrap">
+              <button id="loadGModels" class="btn" type="button">Mere key ke models load karo</button>
+              <small id="gModelsState"></small>
+            </div>
+          </div>
+
+          <div id="groqBox" hidden>
+            <label class="field">
+              <span>Groq API key</span>
+              <div class="row">
+                <input id="fQKey" type="password" placeholder="gsk_..." autocomplete="off" spellcheck="false">
+                <button id="toggleQKey" class="btn" type="button">Dikhao</button>
+              </div>
+              <small>Free key <a href="https://console.groq.com/keys" target="_blank" rel="noopener noreferrer">console.groq.com/keys</a> se banti hai (card nahi chahiye). Free plan me rate limits hoti hain.</small>
+            </label>
+            <label class="field">
+              <span>Groq model (Accurate mode)</span>
+              <input id="fQModel" list="qModelList" placeholder="llama-3.3-70b-versatile" autocomplete="off" spellcheck="false">
+              <datalist id="qModelList">
+                <option value="llama-3.3-70b-versatile"></option>
+                <option value="openai/gpt-oss-120b"></option>
+                <option value="openai/gpt-oss-20b"></option>
+                <option value="qwen/qwen3-32b"></option>
+                <option value="llama-3.1-8b-instant"></option>
+              </datalist>
+            </label>
+            <label class="field">
+              <span>Groq fast model</span>
+              <input id="fQFastModel" list="qModelList" placeholder="llama-3.1-8b-instant" autocomplete="off" spellcheck="false">
+            </label>
+            <label class="field">
+              <span>Photo / video / scan ke liye vision model</span>
+              <input id="fQVision" list="qVisionList" placeholder="meta-llama/llama-4-scout-17b-16e-instruct" autocomplete="off" spellcheck="false">
+              <datalist id="qVisionList">
+                <option value="meta-llama/llama-4-scout-17b-16e-instruct"></option>
+                <option value="meta-llama/llama-4-maverick-17b-128e-instruct"></option>
+                <option value="qwen/qwen3.6-27b"></option>
+                <option value="qwen/qwen3.8-27b"></option>
+              </datalist>
+              <small>Jab aap image/video bhejoge to app apne aap is model par switch karti hai. Naam purane ho gaye hon to neeche "models load karo" dabao.</small>
+            </label>
+            <div class="row wrap">
+              <button id="loadQModels" class="btn" type="button">Mere key ke models load karo</button>
+              <small id="qModelsState"></small>
+            </div>
           </div>
           <label class="field">
             <span>Max jawab length (tokens)</span>
@@ -226,6 +340,14 @@
             </select>
           </label>
           <label class="field">
+            <span>Bolna sunne wala engine (mic)</span>
+            <select id="fStt">
+              <option value="browser">Browser ka mic (free, Chrome/Edge/Safari)</option>
+              <option value="groq">Groq Whisper (zyada accurate Hindi, Groq key chahiye)</option>
+            </select>
+            <small>Groq Whisper har browser me chalta hai. Isme assistant tab sunta hai jab aap bolna band karte ho.</small>
+          </label>
+          <label class="field">
             <span>Bolne/sunne ki bhasha</span>
             <select id="fVLang">
               <option value="hi-IN">Hindi (hi-IN)</option>
@@ -268,6 +390,9 @@
                 <button id="toggleElKey" class="btn" type="button">Dikhao</button>
               </div>
             </label>
+            <div class="row wrap">
+              <button id="openClone" class="btn primary" type="button">🎙️ Meri awaaz clone karo (wizard)</button>
+            </div>
             <label class="field">
               <span>Aapki cloned Voice ID</span>
               <input id="fElVoice" placeholder="jaise JBFqnCBsd6RMkjVDRZzb" autocomplete="off" spellcheck="false">
