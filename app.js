@@ -9,7 +9,8 @@
     chats: 'kishan2.chats.v1',
     settings: 'kishan2.settings.v1',
     lock: 'kishan2.lock.v1',
-    current: 'kishan2.current.v1'
+    current: 'kishan2.current.v1',
+    data: 'kishan2.data.v1'
   };
   var DEFAULTS = {
     provider: 'anthropic',
@@ -30,6 +31,9 @@
     elKey: '',
     elVoiceId: '',
     elModel: 'eleven_multilingual_v2',
+    geminiTtsModel: 'gemini-3.1-flash-tts-preview',
+    geminiVoice: 'Kore',
+    bargeIn: false,
     maxTokens: 8192,
     system: '',
     name: 'Kishan',
@@ -262,12 +266,28 @@
     var streaming = busy && isLast && isAssistant;
     if (isAssistant) {
       if (!m.content && streaming) content.innerHTML = '<span class="typing" aria-label="Soch raha hai"><i></i><i></i><i></i></span>';
-      else content.innerHTML = KMD.render(m.content);
+      else content.innerHTML = KMD.render(visible(m.content));
       if (streaming) { streamEl = content; content.classList.add('streaming'); }
     } else {
       content.textContent = m.content;
     }
     body.appendChild(content);
+    if (isAssistant && m.actions && m.actions.length) {
+      var ar = el('div', 'action-row');
+      m.actions.forEach(function (x) {
+        var node;
+        if (x.href) {
+          node = el('a', 'action-chip link', x.label);
+          node.href = x.href;
+          node.target = '_blank';
+          node.rel = 'noopener noreferrer';
+        } else {
+          node = el('span', 'action-chip', x.label);
+        }
+        ar.appendChild(node);
+      });
+      body.appendChild(ar);
+    }
     if (!streaming && m.content) {
       var acts = el('div', 'msg-actions');
       acts.appendChild(actionBtn('Copy', ICONS.copy, 'copy', i));
@@ -491,12 +511,16 @@
     }
 
     var model = activeModel();
+    var voice = asst.on;
     var system = (settings.system || '').trim() || defaultSystem(settings.name || 'Kishan');
+    system += '\n\n' + nowContext() + '\n\n' + ACTION_HELP;
+    if (voice) system += '\n\n' + VOICE_STYLE;
     var history = chat.messages
       .filter(function (m) { return m.content && m.content.trim(); })
       .map(function (m) { return { role: m.role, content: m.content }; });
     var maxTok = Number(settings.maxTokens) || DEFAULTS.maxTokens;
     if (isFast()) maxTok = Math.min(maxTok, 4096);
+    if (voice) maxTok = Math.min(maxTok, 3000);
     system += isFast()
       ? '\n\nMode: FAST. Answer quickly and concisely. Lead with the answer, skip long preambles.'
       : '\n\nMode: ACCURATE. Think carefully before answering, double-check facts and calculations, and clearly flag anything you are not sure about.';
@@ -538,6 +562,7 @@
     updateSendBtn();
     renderMessages(true);
     scrollBottom();
+    if (voice) beginVoiceReply();
 
     var pending = false;
     function paint() {
@@ -546,9 +571,10 @@
       requestAnimationFrame(function () {
         pending = false;
         if (myGen === gen && cur() === chat && streamEl && busy) {
-          streamEl.innerHTML = KMD.render(reply.content);
+          streamEl.innerHTML = KMD.render(visible(reply.content));
           scrollBottom();
         }
+        if (voice && asst.on && myGen === gen) $('asReply').textContent = visible(reply.content).trim();
       });
     }
 
@@ -573,7 +599,7 @@
           parts.forEach(function (p) {
             if (p && typeof p.text === 'string' && !p.thought) reply.content += p.text;
           });
-          if (parts.length) paint();
+          if (parts.length) { paint(); if (voice) feedVoice(visible(reply.content)); }
           if (cand.finishReason) {
             lastFinish = cand.finishReason;
             stopReason = cand.finishReason === 'MAX_TOKENS' ? 'max_tokens' : String(cand.finishReason).toLowerCase();
@@ -584,6 +610,7 @@
       if (data.type === 'content_block_delta' && data.delta && data.delta.type === 'text_delta') {
         reply.content += data.delta.text || '';
         paint();
+        if (voice) feedVoice(visible(reply.content));
       } else if (data.type === 'message_delta' && data.delta && data.delta.stop_reason) {
         stopReason = data.delta.stop_reason;
       } else if (data.type === 'error') {
@@ -633,6 +660,15 @@
       if (myGen === gen) errorState = explain(e, model);
     }).then(function () {
       if (myGen === gen) { busy = false; controller = null; }
+      if (reply.content.trim()) {
+        var ex = extractActions(reply.content);
+        reply.content = ex.text;
+        if (ex.results.length) {
+          reply.actions = ex.results;
+          if (!reply.content) reply.content = ex.results.map(function (x) { return x.label; }).join('. ') + '.';
+        }
+      }
+      if (voice && myGen === gen) endVoiceReply(reply, !!errorState);
       if (!reply.content.trim()) {
         var k = chat.messages.indexOf(reply);
         if (k !== -1) chat.messages.splice(k, 1);
@@ -646,7 +682,7 @@
       updateSendBtn();
       if (myGen === gen && cur() === chat) renderMessages(true);
       scrollBottom();
-      if (settings.autoSpeak && myGen === gen && cur() === chat && !errorState && reply.content.trim()) {
+      if (settings.autoSpeak && !voice && myGen === gen && cur() === chat && !errorState && reply.content.trim()) {
         var ri = chat.messages.indexOf(reply);
         if (ri !== -1) speakMessage(chat, ri);
       }
@@ -681,7 +717,10 @@
     $('fPass').value = '';
     $('fFastModel').value = settings.fastModel || '';
     $('fGFastModel').value = settings.geminiFastModel || '';
-    $('fEngine').value = settings.ttsEngine === 'elevenlabs' ? 'elevenlabs' : 'browser';
+    $('fEngine').value = (settings.ttsEngine === 'elevenlabs' || settings.ttsEngine === 'gemini') ? settings.ttsEngine : 'browser';
+    $('fGTtsModel').value = settings.geminiTtsModel || '';
+    $('fGVoice').value = settings.geminiVoice || '';
+    $('fBarge').checked = !!settings.bargeIn;
     $('fVLang').value = settings.voiceLang || 'hi-IN';
     fillVoices();
     $('fRate').value = settings.ttsRate || 1;
@@ -702,7 +741,7 @@
     }
   }
   function closeSettings() {
-    if (tts.active === null) stopSpeak();
+    if (tts.active === null && !asst.on) stopSpeak();
     if (els.settings.close) els.settings.close(); else els.settings.removeAttribute('open');
   }
 
@@ -723,7 +762,10 @@
     settings.geminiModel = $('fGModel').value.trim() || DEFAULTS.geminiModel;
     settings.fastModel = $('fFastModel').value.trim() || DEFAULTS.fastModel;
     settings.geminiFastModel = $('fGFastModel').value.trim() || DEFAULTS.geminiFastModel;
-    settings.ttsEngine = $('fEngine').value === 'elevenlabs' ? 'elevenlabs' : 'browser';
+    settings.ttsEngine = ['elevenlabs', 'gemini'].indexOf($('fEngine').value) !== -1 ? $('fEngine').value : 'browser';
+    settings.geminiTtsModel = $('fGTtsModel').value.trim() || DEFAULTS.geminiTtsModel;
+    settings.geminiVoice = $('fGVoice').value.trim() || DEFAULTS.geminiVoice;
+    settings.bargeIn = $('fBarge').checked;
     settings.voiceLang = $('fVLang').value || 'hi-IN';
     settings.ttsVoice = $('fVoice').value || '';
     settings.ttsRate = Math.max(0.5, Math.min(2, Number($('fRate').value) || 1));
@@ -966,24 +1008,30 @@
 
 
   /* ---------- read aloud (text to speech) ---------- */
-  var tts = { token: 0, active: null, audio: null, ctrl: null };
+  var tts = { token: 0, active: null, speaker: null };
 
   function browserTTS() { return 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window; }
-  function elevenReady() { return settings.ttsEngine === 'elevenlabs' && !!(settings.elKey && settings.elVoiceId); }
-  function speechAvailable() { return browserTTS() || elevenReady(); }
+  function ttsEngine() {
+    if (settings.ttsEngine === 'elevenlabs' && settings.elKey && settings.elVoiceId) return 'elevenlabs';
+    if (settings.ttsEngine === 'gemini' && settings.geminiKey) return 'gemini';
+    return 'browser';
+  }
+  function speechAvailable() { return browserTTS() || ttsEngine() !== 'browser'; }
   function speakingNow(i) { return !!(tts.active && tts.active.chatId === currentId && tts.active.idx === i); }
 
   function ttsOpts() {
     return {
-      engine: elevenReady() ? 'elevenlabs' : 'browser',
+      engine: ttsEngine(),
       voice: settings.ttsVoice, rate: Number(settings.ttsRate) || 1, pitch: Number(settings.ttsPitch) || 1,
       lang: settings.voiceLang || 'hi-IN',
-      elKey: settings.elKey, elVoice: settings.elVoiceId, elModel: settings.elModel || DEFAULTS.elModel
+      elKey: settings.elKey, elVoice: settings.elVoiceId, elModel: settings.elModel || DEFAULTS.elModel,
+      gKey: settings.geminiKey, gModel: settings.geminiTtsModel || DEFAULTS.geminiTtsModel, gVoice: settings.geminiVoice || DEFAULTS.geminiVoice
     };
   }
 
   function speechClean(md) {
     var t = String(md || '');
+    t = t.replace(/\[\[ACTION:[\s\S]*?\]\]/g, ' ');
     t = t.replace(/```[\s\S]*?(```|$)/g, ' code block. ');
     t = t.replace(/`([^`\n]+)`/g, '$1');
     t = t.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1');
@@ -1026,9 +1074,7 @@
   }
 
   function chunkLang(chunk, fallback) {
-    var dev = (chunk.match(/[\u0900-\u097F]/g) || []).length;
-    var letters = (chunk.match(/[A-Za-z\u0900-\u097F]/g) || []).length || 1;
-    if (dev / letters > 0.3) return 'hi-IN';
+    if (isDev(chunk)) return 'hi-IN';
     return /^en/i.test(fallback) ? fallback : 'en-IN';
   }
 
@@ -1043,84 +1089,172 @@
     var exact = voices.filter(function (v) { return v.lang.replace('_', '-').toLowerCase() === lang.toLowerCase(); });
     var any = voices.filter(function (v) { return v.lang.slice(0, 2).toLowerCase() === pre; });
     var pool = exact.length ? exact : any;
-    var good = pool.filter(function (v) { return /google|natural|neural|online/i.test(v.name); });
+    var good = pool.filter(function (v) { return /natural|neural|online|google/i.test(v.name); });
     return (good[0] || pool[0]) || null;
   }
 
-  function speakBrowser(chunks, token, done, o) {
-    var i = 0;
-    function next() {
-      if (token !== tts.token) return;
-      if (i >= chunks.length) { done(); return; }
-      var c = chunks[i++];
-      var u = new SpeechSynthesisUtterance(c);
-      var lang = chunkLang(c, o.lang);
-      u.lang = lang;
-      var v = pickVoice(lang, o);
-      if (v) u.voice = v;
-      u.rate = o.rate;
-      u.pitch = o.pitch;
-      u.onend = next;
-      u.onerror = function (e) { if (e && (e.error === 'interrupted' || e.error === 'canceled')) return; next(); };
-      try { window.speechSynthesis.speak(u); } catch (e) { done(); }
+  function httpErr(res) { var e = new Error('HTTP ' + res.status); e.status = res.status; return e; }
+
+  function pcmToWav(b64, mime) {
+    var bin = atob(b64);
+    var bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    if (bytes.length > 4 && bytes[0] === 82 && bytes[1] === 73 && bytes[2] === 70 && bytes[3] === 70) {
+      return new Blob([bytes], { type: 'audio/wav' });
     }
-    try { window.speechSynthesis.cancel(); } catch (e) { /* ignore */ }
-    next();
+    var m = /rate=(\d+)/.exec(mime || '');
+    var rate = m ? parseInt(m[1], 10) : 24000;
+    var buf = new ArrayBuffer(44 + bytes.length);
+    var v = new DataView(buf);
+    function str(off, s) { for (var k = 0; k < s.length; k++) v.setUint8(off + k, s.charCodeAt(k)); }
+    str(0, 'RIFF'); v.setUint32(4, 36 + bytes.length, true); str(8, 'WAVE'); str(12, 'fmt ');
+    v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+    str(36, 'data'); v.setUint32(40, bytes.length, true);
+    new Uint8Array(buf, 44).set(bytes);
+    return new Blob([buf], { type: 'audio/wav' });
   }
 
-  function fetchEleven(chunk, o, signal) {
+  function Speaker(o, onIdle) {
+    this.o = o;
+    this.token = ++tts.token;
+    this.items = [];
+    this.running = false;
+    this.ended = false;
+    this.stopped = false;
+    this.onIdle = onIdle || null;
+    this.audio = null;
+    this.ctrl = new AbortController();
+    this.warned = false;
+    if (o.engine === 'browser' && browserTTS()) { try { window.speechSynthesis.cancel(); } catch (e) { /* ignore */ } }
+  }
+  Speaker.prototype.alive = function () { return !this.stopped && this.token === tts.token; };
+  Speaker.prototype.add = function (text) {
+    var clean = speechClean(text);
+    if (!clean) return;
+    var self = this;
+    var max = this.o.engine === 'browser' ? 200 : 450;
+    splitChunks(clean, max).forEach(function (c) {
+      var it = { text: c, blob: null };
+      if (self.o.engine !== 'browser') { it.blob = self.fetchAudio(c); it.blob.catch(function () { /* handled when played */ }); }
+      self.items.push(it);
+    });
+    this.run();
+  };
+  Speaker.prototype.end = function () { this.ended = true; if (!this.running) this.idle(); };
+  Speaker.prototype.idle = function () {
+    if (this.alive() && this.ended && !this.items.length && !this.running) {
+      var cb = this.onIdle;
+      this.onIdle = null;
+      if (cb) cb();
+    }
+  };
+  Speaker.prototype.stop = function () {
+    this.stopped = true;
+    try { this.ctrl.abort(); } catch (e) { /* ignore */ }
+    if (this.audio) { try { this.audio.pause(); } catch (e) { /* ignore */ } this.audio = null; }
+    try { if (browserTTS()) window.speechSynthesis.cancel(); } catch (e) { /* ignore */ }
+  };
+  Speaker.prototype.run = function () {
+    if (this.running) return;
+    this.running = true;
+    var self = this;
+    (function loop() {
+      if (!self.alive()) { self.running = false; return; }
+      var it = self.items.shift();
+      if (!it) { self.running = false; self.idle(); return; }
+      self.play(it).then(loop, loop);
+    })();
+  };
+  Speaker.prototype.play = function (it) {
+    var self = this;
+    if (this.o.engine === 'browser') return this.playBrowser(it.text);
+    return it.blob.then(function (blob) {
+      if (!self.alive()) return null;
+      if (self.o.engine === 'browser') return self.playBrowser(it.text);
+      return self.playBlob(blob);
+    }).catch(function (err) {
+      if (!self.alive() || (err && err.name === 'AbortError')) return null;
+      self.fail(err);
+      return self.playBrowser(it.text);
+    });
+  };
+  Speaker.prototype.fail = function (err) {
+    var who = this.o.engine === 'gemini' ? 'Gemini voice' : 'ElevenLabs';
+    var s = err && err.status;
+    var why = (s === 401 || s === 400) ? 'key galat hai'
+      : (s === 402 || s === 403) ? 'plan/credits ya access ka issue hai'
+      : s === 404 ? 'voice ID ya model nahi mila'
+      : s === 422 ? 'voice ID ya model galat hai'
+      : s === 429 ? 'limit lag gayi'
+      : 'network ya server error';
+    if (!this.warned) { toast(who + ': ' + why + ' — browser voice se pad raha hoon.'); this.warned = true; }
+    this.o = Object.assign({}, this.o, { engine: 'browser' });
+  };
+  Speaker.prototype.fetchAudio = function (text) {
+    var o = this.o;
+    var signal = this.ctrl.signal;
+    if (o.engine === 'gemini') {
+      return fetch(GEMINI_BASE + encodeURIComponent(o.gModel) + ':generateContent', {
+        method: 'POST',
+        signal: signal,
+        headers: { 'content-type': 'application/json', 'x-goog-api-key': o.gKey },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: 'Say in a warm, natural, conversational tone: ' + text }] }],
+          generationConfig: {
+            responseModalities: ['AUDIO'],
+            speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: o.gVoice } } }
+          }
+        })
+      }).then(function (res) {
+        if (!res.ok) throw httpErr(res);
+        return res.json();
+      }).then(function (j) {
+        var parts = (j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || [];
+        var p = parts.filter(function (x) { return x && x.inlineData && x.inlineData.data; })[0];
+        if (!p) { var e = new Error('no audio'); e.status = 502; throw e; }
+        return pcmToWav(p.inlineData.data, p.inlineData.mimeType);
+      });
+    }
     return fetch('https://api.elevenlabs.io/v1/text-to-speech/' + encodeURIComponent(o.elVoice) + '?output_format=mp3_44100_128', {
       method: 'POST',
       signal: signal,
       headers: { 'xi-api-key': o.elKey, 'content-type': 'application/json', accept: 'audio/mpeg' },
-      body: JSON.stringify({ text: chunk, model_id: o.elModel })
+      body: JSON.stringify({ text: text, model_id: o.elModel })
     }).then(function (res) {
-      if (!res.ok) { var e = new Error('ElevenLabs error ' + res.status); e.status = res.status; throw e; }
+      if (!res.ok) throw httpErr(res);
       return res.blob();
     });
-  }
-
-  function speakEleven(chunks, token, done, o) {
-    tts.ctrl = new AbortController();
-    var signal = tts.ctrl.signal;
-    var i = 0;
-    var pending = fetchEleven(chunks[0], o, signal);
-    function fallback(err) {
-      var why = err && err.status === 401 ? 'key galat hai'
-        : err && (err.status === 402 || err.status === 403) ? 'plan/credits ka issue hai'
-        : err && err.status === 404 ? 'voice ID nahi mili'
-        : err && err.status === 422 ? 'voice ID ya model galat hai'
-        : err && err.status === 429 ? 'limit lag gayi'
-        : 'network ya server error';
-      toast('ElevenLabs: ' + why + ' — browser voice se pad raha hoon.');
-      if (token !== tts.token) return;
-      var rest = splitChunks(chunks.slice(Math.max(0, i - 1)).join(' '), 200);
-      speakBrowser(rest, token, done, Object.assign({}, o));
-    }
-    function play() {
-      if (token !== tts.token) return;
-      if (i >= chunks.length) { done(); return; }
-      var cur3 = pending;
-      i++;
-      pending = i < chunks.length ? fetchEleven(chunks[i], o, signal) : null;
-      if (pending) pending.catch(function () { /* handled when awaited */ });
-      cur3.then(function (blob) {
-        if (token !== tts.token) return;
-        var url = URL.createObjectURL(blob);
-        var au = new Audio(url);
-        tts.audio = au;
-        au.playbackRate = o.rate;
-        au.onended = function () { URL.revokeObjectURL(url); play(); };
-        au.onerror = function () { URL.revokeObjectURL(url); fallback({}); };
-        var p = au.play();
-        if (p && p.catch) p.catch(function () { fallback({}); });
-      }).catch(function (err) {
-        if (err && err.name === 'AbortError') return;
-        fallback(err);
-      });
-    }
-    play();
-  }
+  };
+  Speaker.prototype.playBlob = function (blob) {
+    var self = this;
+    return new Promise(function (resolve, reject) {
+      var url = URL.createObjectURL(blob);
+      var au = new Audio(url);
+      self.audio = au;
+      au.playbackRate = self.o.rate || 1;
+      au.onended = function () { URL.revokeObjectURL(url); resolve(); };
+      au.onerror = function () { URL.revokeObjectURL(url); reject(new Error('audio')); };
+      var p = au.play();
+      if (p && p.catch) p.catch(function (e) { URL.revokeObjectURL(url); reject(e); });
+    });
+  };
+  Speaker.prototype.playBrowser = function (text) {
+    var self = this;
+    return new Promise(function (resolve) {
+      if (!browserTTS() || !self.alive()) { resolve(); return; }
+      var u = new SpeechSynthesisUtterance(text);
+      var lang = chunkLang(text, self.o.lang);
+      u.lang = lang;
+      var v = pickVoice(lang, self.o);
+      if (v) u.voice = v;
+      u.rate = self.o.rate;
+      u.pitch = self.o.pitch;
+      u.onend = function () { resolve(); };
+      u.onerror = function () { resolve(); };
+      try { window.speechSynthesis.speak(u); } catch (e) { resolve(); }
+    });
+  };
 
   function refreshSpeakButtons() {
     var list = els.messages.querySelectorAll('[data-act="speak"]');
@@ -1133,35 +1267,32 @@
   function stopSpeak() {
     tts.token++;
     tts.active = null;
+    if (tts.speaker) { tts.speaker.stop(); tts.speaker = null; }
     try { if (browserTTS()) window.speechSynthesis.cancel(); } catch (e) { /* ignore */ }
-    if (tts.audio) { try { tts.audio.pause(); } catch (e) { /* ignore */ } tts.audio = null; }
-    if (tts.ctrl) { tts.ctrl.abort(); tts.ctrl = null; }
     refreshSpeakButtons();
   }
 
   function speakText(text, o, onDone) {
-    var clean = speechClean(text);
-    if (!clean) { if (onDone) onDone(); return; }
-    var token = ++tts.token;
-    var finish = function () { if (token === tts.token) { tts.active = null; refreshSpeakButtons(); if (onDone) onDone(); } };
-    if (o.engine === 'elevenlabs') speakEleven(splitChunks(clean, 450), token, finish, o);
-    else if (browserTTS()) speakBrowser(splitChunks(clean, 200), token, finish, o);
-    else { toast('Is browser me read-aloud support nahi hai.'); finish(); }
+    stopSpeak();
+    var sp = new Speaker(o, function () { if (tts.speaker === sp) { tts.speaker = null; } if (onDone) onDone(); });
+    tts.speaker = sp;
+    sp.add(text);
+    sp.end();
+    return sp;
   }
 
   function speakMessage(chat, idx) {
     var m = chat.messages[idx];
-    if (!m || !m.content) return;
+    if (!m || !m.content || !speechClean(m.content)) return;
     stopSpeak();
-    var o = ttsOpts();
-    var clean = speechClean(m.content);
-    if (!clean) return;
+    var sp = new Speaker(ttsOpts(), function () {
+      if (tts.speaker === sp) { tts.speaker = null; tts.active = null; refreshSpeakButtons(); }
+    });
+    tts.speaker = sp;
     tts.active = { chatId: chat.id, idx: idx };
     refreshSpeakButtons();
-    var token = ++tts.token;
-    var finish = function () { if (token === tts.token) { tts.active = null; refreshSpeakButtons(); } };
-    if (o.engine === 'elevenlabs') speakEleven(splitChunks(clean, 450), token, finish, o);
-    else speakBrowser(splitChunks(clean, 200), token, finish, o);
+    sp.add(m.content);
+    sp.end();
   }
 
   function fillVoices() {
@@ -1172,11 +1303,12 @@
     sel.textContent = '';
     var auto = document.createElement('option');
     auto.value = '';
-    auto.textContent = 'Auto (bhasha ke hisaab se best voice)';
+    auto.textContent = 'Auto (sabse natural voice apne aap chuno)';
     sel.appendChild(auto);
     voices.slice().sort(function (x, y) {
+      var nx = /natural|neural|online/i.test(x.name) ? 0 : 1, ny = /natural|neural|online/i.test(y.name) ? 0 : 1;
       var rx = /^(hi|en-IN)/i.test(x.lang) ? 0 : 1, ry = /^(hi|en-IN)/i.test(y.lang) ? 0 : 1;
-      return rx - ry || x.lang.localeCompare(y.lang) || x.name.localeCompare(y.name);
+      return rx - ry || nx - ny || x.lang.localeCompare(y.lang) || x.name.localeCompare(y.name);
     }).forEach(function (v) {
       var op = document.createElement('option');
       op.value = v.voiceURI;
@@ -1191,26 +1323,529 @@
   }
 
   function syncVoiceUI() {
-    var el1 = $('fEngine').value === 'elevenlabs';
-    $('elBox').hidden = !el1;
-    $('browserVoiceBox').hidden = el1;
+    var eng = $('fEngine').value;
+    $('elBox').hidden = eng !== 'elevenlabs';
+    $('gttsBox').hidden = eng !== 'gemini';
+    $('browserVoiceBox').hidden = eng !== 'browser';
     $('rateVal').textContent = Number($('fRate').value).toFixed(2) + 'x';
     $('pitchVal').textContent = Number($('fPitch').value).toFixed(1);
   }
 
   function testVoice() {
-    stopSpeak();
+    var eng = $('fEngine').value;
     var o = {
-      engine: ($('fEngine').value === 'elevenlabs' && $('fElKey').value.trim() && $('fElVoice').value.trim()) ? 'elevenlabs' : 'browser',
+      engine: eng === 'elevenlabs' && $('fElKey').value.trim() && $('fElVoice').value.trim() ? 'elevenlabs'
+        : eng === 'gemini' && (($('fGKey').value.trim()) || settings.geminiKey) ? 'gemini' : 'browser',
       voice: $('fVoice').value, rate: Number($('fRate').value) || 1, pitch: Number($('fPitch').value) || 1,
       lang: $('fVLang').value || 'hi-IN',
-      elKey: $('fElKey').value.trim(), elVoice: $('fElVoice').value.trim(), elModel: $('fElModel').value.trim() || DEFAULTS.elModel
+      elKey: $('fElKey').value.trim(), elVoice: $('fElVoice').value.trim(), elModel: $('fElModel').value.trim() || DEFAULTS.elModel,
+      gKey: $('fGKey').value.trim() || settings.geminiKey,
+      gModel: $('fGTtsModel').value.trim() || DEFAULTS.geminiTtsModel,
+      gVoice: $('fGVoice').value.trim() || DEFAULTS.geminiVoice
     };
     var sample = /^en/i.test(o.lang)
-      ? 'Hello! This is how I will read the answers aloud.'
-      : 'नमस्ते! मैं इसी आवाज़ में आपके जवाब पढ़कर सुनाऊँगा।';
+      ? 'Hello! This is how I will talk to you.'
+      : 'नमस्ते! मैं इसी आवाज़ में आपसे बात करूँगा।';
     speakText(sample, o);
   }
+
+
+  /* ---------- time context, actions, reminders, notes, todos ---------- */
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+  function localISO(d) {
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + 'T' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  }
+  function nowContext() {
+    var d = new Date();
+    var tz = '';
+    try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone; } catch (e) { tz = ''; }
+    var human = '';
+    try { human = d.toLocaleString('en-IN', { dateStyle: 'full', timeStyle: 'short' }); } catch (e) { human = d.toString(); }
+    return 'Current date and time for the user: ' + human + (tz ? ' (' + tz + ')' : '') + '. Local ISO time: ' + localISO(d) + '.';
+  }
+
+  var ACTION_HELP =
+    'You can do tasks on the user\'s device by adding action tags at the very end of your reply, one per line, in exactly this format: ' +
+    '[[ACTION:{"type":"timer","seconds":300,"label":"chai"}]]. Available types: ' +
+    'timer {seconds, label}; reminder {in_minutes} or {at:"YYYY-MM-DDTHH:MM" in the user\'s local time} plus {text}; ' +
+    'note {text}; todo_add {text}; todo_done {text}; open {url (https only)}; search {query}; call {number}; whatsapp {number, text}. ' +
+    'Only add a tag when the user clearly asks for that task, and also say in words what you did. ' +
+    'You cannot send messages or place calls yourself: open, call and whatsapp only prepare a button the user taps. ' +
+    'Reminders and timers work only while this app stays open; mention that briefly when relevant.';
+
+  var VOICE_STYLE =
+    'LIVE VOICE CONVERSATION: your reply will be spoken aloud. Talk like a warm, natural friend: usually 1 to 3 short sentences, ' +
+    'simple spoken words, contractions, no markdown, no lists, no emojis, no symbols, no URLs read out. ' +
+    'Write numbers and times the way they are spoken. Use the same language and script as the user\'s last message ' +
+    '(Hindi in Devanagari if they spoke Hindi, Hinglish in Roman letters if they typed Roman). ' +
+    'If they ask for a poem, story or longer explanation, give it fully but in natural spoken paragraphs. ' +
+    'If the request is unclear, ask one short question.';
+
+  var OPEN_TAG = '[[ACTION:';
+  function visible(t) {
+    t = String(t || '');
+    t = t.replace(/\[\[ACTION:[\s\S]*?\]\]/g, '');
+    var k = t.indexOf(OPEN_TAG);
+    if (k !== -1) t = t.slice(0, k);
+    for (var n = OPEN_TAG.length - 1; n >= 1; n--) {
+      if (t.slice(-n) === OPEN_TAG.slice(0, n)) { t = t.slice(0, -n); break; }
+    }
+    return t.replace(/[ \t]+\n/g, '\n').replace(/\s+$/, function (s) { return s.indexOf('\n') !== -1 ? '' : s; });
+  }
+
+  var data = load(KEYS.data, null) || {};
+  data = { notes: data.notes || [], todos: data.todos || [], reminders: data.reminders || [] };
+  function saveData() { save(KEYS.data, data); }
+  var reminderTimers = {};
+
+  function fmtDur(s) {
+    if (s < 60) return s + ' second';
+    if (s < 3600) return Math.round(s / 60) + ' minute';
+    var h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60);
+    return h + ' ghanta' + (m ? ' ' + m + ' minute' : '');
+  }
+  function fmtWhen(ts) {
+    try { return new Date(ts).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }); }
+    catch (e) { return new Date(ts).toString(); }
+  }
+  function cleanText(s, n) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim().slice(0, n); }
+
+  function beep() {
+    try {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      var ctx = new AC();
+      [0, 0.35, 0.7].forEach(function (t) {
+        var o = ctx.createOscillator(), g = ctx.createGain();
+        o.frequency.value = 880; o.connect(g); g.connect(ctx.destination);
+        g.gain.setValueAtTime(0.0001, ctx.currentTime + t);
+        g.gain.exponentialRampToValueAtTime(0.25, ctx.currentTime + t + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + t + 0.25);
+        o.start(ctx.currentTime + t); o.stop(ctx.currentTime + t + 0.3);
+      });
+      setTimeout(function () { try { ctx.close(); } catch (e) { /* ignore */ } }, 1500);
+    } catch (e) { /* ignore */ }
+  }
+
+  function fireReminder(r, late) {
+    if (r.fired) return;
+    r.fired = true;
+    saveData();
+    delete reminderTimers[r.id];
+    var spoken = r.kind === 'timer' ? 'Timer poora hua. ' + (r.text && r.text !== 'Timer' ? r.text : '') : 'Yaad dilana tha. ' + r.text;
+    var shown = (r.kind === 'timer' ? 'Timer poora hua' : 'Reminder') + (r.text ? ': ' + r.text : '') + (late ? ' (chhoota hua)' : '');
+    toast(shown);
+    try {
+      if ('Notification' in window && Notification.permission === 'granted') new Notification('Kishan 2.0', { body: shown });
+    } catch (e) { /* ignore */ }
+    beep();
+    if (!late && !tts.active && !(asst.on && (asst.state === 'speaking' || busy))) {
+      try { if (speechAvailable()) speakText(spoken, ttsOpts()); } catch (e) { /* ignore */ }
+    }
+    renderTasks();
+  }
+
+  function scheduleReminder(r) {
+    if (r.fired || reminderTimers[r.id]) return;
+    var delay = r.at - Date.now();
+    if (delay <= 0) { fireReminder(r, Date.now() - r.at > 60000); return; }
+    if (delay > 2147000000) return; // beyond ~24 days: re-scheduled when app is opened again
+    reminderTimers[r.id] = setTimeout(function () { fireReminder(r, false); }, delay);
+  }
+
+  function addReminder(kind, at, text) {
+    var r = { id: uid(), kind: kind, at: at, text: text, fired: false };
+    data.reminders.push(r);
+    saveData();
+    scheduleReminder(r);
+    try {
+      if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission();
+    } catch (e) { /* ignore */ }
+    renderTasks();
+    return r;
+  }
+
+  function runAction(o) {
+    if (!o || typeof o !== 'object') return null;
+    var t = String(o.type || '');
+    if (t === 'timer') {
+      var secs = Math.round(Number(o.seconds));
+      if (!isFinite(secs) || secs < 1) return null;
+      secs = Math.min(secs, 86400);
+      var lab = cleanText(o.label, 60);
+      addReminder('timer', Date.now() + secs * 1000, lab || 'Timer');
+      return { label: 'Timer set: ' + fmtDur(secs) + (lab ? ' — ' + lab : '') };
+    }
+    if (t === 'reminder') {
+      var text = cleanText(o.text, 200);
+      if (!text) return null;
+      var at = NaN;
+      if (o.in_minutes != null && isFinite(Number(o.in_minutes))) at = Date.now() + Math.max(0, Number(o.in_minutes)) * 60000;
+      else if (o.at) at = new Date(String(o.at)).getTime();
+      if (!isFinite(at) || at < Date.now() - 60000) return null;
+      addReminder('reminder', at, text);
+      return { label: 'Reminder set: ' + fmtWhen(at) + ' — ' + text };
+    }
+    if (t === 'note') {
+      var n = cleanText(o.text, 2000);
+      if (!n) return null;
+      data.notes.unshift({ id: uid(), text: n, at: Date.now() });
+      saveData(); renderTasks();
+      return { label: 'Note saved' };
+    }
+    if (t === 'todo_add') {
+      var td = cleanText(o.text, 200);
+      if (!td) return null;
+      data.todos.push({ id: uid(), text: td, done: false });
+      saveData(); renderTasks();
+      return { label: 'To-do added: ' + td };
+    }
+    if (t === 'todo_done') {
+      var q = cleanText(o.text, 200).toLowerCase();
+      if (!q) return null;
+      var hit = data.todos.filter(function (x) { return !x.done && x.text.toLowerCase().indexOf(q) !== -1; })[0];
+      if (!hit) return null;
+      hit.done = true;
+      saveData(); renderTasks();
+      return { label: 'To-do done: ' + hit.text };
+    }
+    if (t === 'open') {
+      try {
+        var u = new URL(String(o.url));
+        if (u.protocol !== 'https:') return null;
+        return { label: 'Kholo: ' + u.hostname, href: u.href };
+      } catch (e) { return null; }
+    }
+    if (t === 'search') {
+      var sq = cleanText(o.query, 200);
+      if (!sq) return null;
+      return { label: 'Search: ' + sq, href: 'https://www.google.com/search?q=' + encodeURIComponent(sq) };
+    }
+    if (t === 'call') {
+      var num = String(o.number || '').replace(/[\s()-]/g, '');
+      if (!/^\+?[0-9]{5,15}$/.test(num)) return null;
+      return { label: 'Call: ' + num, href: 'tel:' + num };
+    }
+    if (t === 'whatsapp') {
+      var wn = String(o.number || '').replace(/[\s()+-]/g, '');
+      if (!/^[0-9]{6,15}$/.test(wn)) return null;
+      var wt = cleanText(o.text, 500);
+      return { label: 'WhatsApp: +' + wn, href: 'https://wa.me/' + wn + (wt ? '?text=' + encodeURIComponent(wt) : '') };
+    }
+    return null;
+  }
+
+  function extractActions(text) {
+    var results = [];
+    var re = /\[\[ACTION:(\{[\s\S]*?\})\]\]/g;
+    var m;
+    while ((m = re.exec(text))) {
+      var obj = null;
+      try { obj = JSON.parse(m[1]); } catch (e) { obj = null; }
+      var r = null;
+      try { r = runAction(obj); } catch (e) { r = null; }
+      if (r) results.push(r);
+    }
+    return { text: visible(text).trim(), results: results };
+  }
+
+  /* tasks panel */
+  function renderTasks() {
+    var dlg = $('tasks');
+    if (!dlg) return;
+    var rl = $('remList'), tl = $('todoList'), nl = $('noteList');
+    rl.textContent = ''; tl.textContent = ''; nl.textContent = '';
+    var pend = data.reminders.filter(function (r) { return !r.fired; }).sort(function (x, y) { return x.at - y.at; });
+    var done = data.reminders.filter(function (r) { return r.fired; }).sort(function (x, y) { return y.at - x.at; }).slice(0, 5);
+    if (!pend.length && !done.length) rl.appendChild(el('div', 'empty-line', 'Koi reminder ya timer nahi hai.'));
+    pend.concat(done).forEach(function (r) {
+      var row = el('div', 'task-row' + (r.fired ? ' done' : ''));
+      row.appendChild(el('span', 'task-text', (r.kind === 'timer' ? 'Timer' : 'Reminder') + ' — ' + fmtWhen(r.at) + ': ' + r.text));
+      var b = el('button', 'task-x', '✕'); b.type = 'button'; b.dataset.kind = 'rem'; b.dataset.id = r.id; b.setAttribute('aria-label', 'Hatao');
+      row.appendChild(b); rl.appendChild(row);
+    });
+    if (!data.todos.length) tl.appendChild(el('div', 'empty-line', 'To-do list khaali hai.'));
+    data.todos.forEach(function (x) {
+      var row = el('div', 'task-row' + (x.done ? ' done' : ''));
+      var cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = x.done; cb.dataset.kind = 'todo-toggle'; cb.dataset.id = x.id;
+      row.appendChild(cb);
+      row.appendChild(el('span', 'task-text', x.text));
+      var b = el('button', 'task-x', '✕'); b.type = 'button'; b.dataset.kind = 'todo'; b.dataset.id = x.id; b.setAttribute('aria-label', 'Hatao');
+      row.appendChild(b); tl.appendChild(row);
+    });
+    if (!data.notes.length) nl.appendChild(el('div', 'empty-line', 'Koi note nahi hai.'));
+    data.notes.forEach(function (x) {
+      var row = el('div', 'task-row');
+      row.appendChild(el('span', 'task-text', x.text));
+      var c = el('button', 'task-x', '⧉'); c.type = 'button'; c.dataset.kind = 'note-copy'; c.dataset.id = x.id; c.setAttribute('aria-label', 'Copy');
+      var b = el('button', 'task-x', '✕'); b.type = 'button'; b.dataset.kind = 'note'; b.dataset.id = x.id; b.setAttribute('aria-label', 'Hatao');
+      row.appendChild(c); row.appendChild(b); nl.appendChild(row);
+    });
+  }
+  function openTasks() {
+    renderTasks();
+    closeSidebar();
+    if (!$('tasks').open) { if ($('tasks').showModal) $('tasks').showModal(); else $('tasks').setAttribute('open', ''); }
+  }
+  $('openTasks').addEventListener('click', openTasks);
+  $('tasksClose').addEventListener('click', function () { $('tasks').close(); });
+  $('tasks').addEventListener('click', function (e) { if (e.target === $('tasks')) $('tasks').close(); });
+  $('tasks').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-kind]');
+    if (!b) return;
+    var id = b.dataset.id, kind = b.dataset.kind;
+    if (kind === 'rem') {
+      if (reminderTimers[id]) { clearTimeout(reminderTimers[id]); delete reminderTimers[id]; }
+      data.reminders = data.reminders.filter(function (r) { return r.id !== id; });
+    } else if (kind === 'todo') data.todos = data.todos.filter(function (x) { return x.id !== id; });
+    else if (kind === 'note') data.notes = data.notes.filter(function (x) { return x.id !== id; });
+    else if (kind === 'note-copy') {
+      var nn = data.notes.filter(function (x) { return x.id === id; })[0];
+      if (nn) copyText(nn.text).then(function (ok) { toast(ok ? 'Note copy ho gaya ✓' : 'Copy nahi ho paya'); });
+      return;
+    } else return;
+    saveData(); renderTasks();
+  });
+  $('tasks').addEventListener('change', function (e) {
+    var c = e.target;
+    if (c && c.dataset && c.dataset.kind === 'todo-toggle') {
+      var t = data.todos.filter(function (x) { return x.id === c.dataset.id; })[0];
+      if (t) { t.done = c.checked; saveData(); renderTasks(); }
+    }
+  });
+  $('todoAdd').addEventListener('click', function () {
+    var v = cleanText($('todoInput').value, 200);
+    if (!v) return;
+    data.todos.push({ id: uid(), text: v, done: false });
+    $('todoInput').value = '';
+    saveData(); renderTasks();
+  });
+  $('todoInput').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); $('todoAdd').click(); } });
+  $('noteAdd').addEventListener('click', function () {
+    var v = cleanText($('noteInput').value, 2000);
+    if (!v) return;
+    data.notes.unshift({ id: uid(), text: v, at: Date.now() });
+    $('noteInput').value = '';
+    saveData(); renderTasks();
+  });
+  $('noteInput').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); $('noteAdd').click(); } });
+
+  /* ---------- voice assistant (hands-free conversation) ---------- */
+  var asst = { on: false, state: 'idle', rec: null, speaker: null, fedIdx: 0, emptyRuns: 0, muted: false, err: '', wake: null };
+  var STATUS = {
+    idle: 'Bolne ke liye dabao',
+    listening: 'Sun raha hoon…',
+    thinking: 'Soch raha hoon…',
+    speaking: 'Bol raha hoon…'
+  };
+  function setState(s, text) {
+    asst.state = s;
+    $('orb').dataset.state = s;
+    $('asStatus').textContent = text || STATUS[s] || '';
+  }
+
+  function beginVoiceReply() {
+    asst.fedIdx = 0;
+    $('asReply').textContent = '';
+    setState('thinking');
+    var sp = new Speaker(ttsOpts(), function () {
+      if (asst.speaker === sp) asst.speaker = null;
+      if (tts.speaker === sp) tts.speaker = null;
+      setTimeout(function () {
+        if (!asst.on || busy) return;
+        if (asst.rec) { setState('listening'); return; }
+        listen();
+      }, 250);
+    });
+    asst.speaker = sp;
+    tts.speaker = sp;
+    tts.active = null;
+  }
+
+  function speakPart(part) {
+    if (!asst.speaker || !part.trim()) return;
+    asst.speaker.add(part);
+    if (asst.state !== 'speaking' && asst.on) setState('speaking');
+  }
+
+  function feedVoice(text) {
+    if (!asst.on || !asst.speaker) return;
+    var s = text.slice(asst.fedIdx);
+    var re = /(?:[.!?\u0964]+(?=\s)|\n+)/g;
+    var last = -1, m;
+    while ((m = re.exec(s))) last = m.index + m[0].length;
+    if (last < 0 && s.length > 240) {
+      var c = s.lastIndexOf(',', 240);
+      if (c > 60) last = c + 1;
+    }
+    if (last > 0) {
+      asst.fedIdx += last;
+      speakPart(s.slice(0, last));
+    }
+  }
+
+  function endVoiceReply(reply, failed) {
+    if (!asst.on || !asst.speaker) return;
+    var rest = visible(reply.content).slice(asst.fedIdx);
+    if (failed && !visible(reply.content).trim()) {
+      var detail = errorState && errorState.text ? errorState.text : 'Kuch gadbad ho gayi.';
+      $('asReply').textContent = detail;
+      speakPart('Maaf kijiye, abhi jawab nahi ban paya. Thodi der baad dobara try karte hain.');
+    } else {
+      speakPart(rest);
+    }
+    asst.speaker.end();
+  }
+
+  function stopListening() {
+    if (asst.rec) {
+      var r = asst.rec;
+      asst.rec = null;
+      r.onend = null; r.onresult = null; r.onerror = null;
+      try { r.abort ? r.abort() : r.stop(); } catch (e) { /* ignore */ }
+    }
+  }
+
+  function listen() {
+    if (!asst.on) return;
+    if (asst.muted) { setState('idle'); return; }
+    if (!SR) { setState('idle', 'Is browser me mic nahi hai — neeche type karke bolo'); return; }
+    if (asst.rec || busy) return;
+    if (!(asst.speaker && asst.state === 'speaking')) setState('listening');
+    var r = new SR();
+    asst.rec = r;
+    asst.err = '';
+    var finalText = '', interim = '';
+    r.lang = settings.voiceLang || 'hi-IN';
+    r.interimResults = true;
+    r.continuous = false;
+    r.maxAlternatives = 1;
+    r.onresult = function (e) {
+      interim = '';
+      for (var i = e.resultIndex; i < e.results.length; i++) {
+        var res = e.results[i];
+        if (res.isFinal) finalText += res[0].transcript; else interim += res[0].transcript;
+      }
+      var heard = (finalText + interim).trim();
+      $('asCaption').textContent = heard;
+      if (heard.length >= 2 && asst.state === 'speaking' && settings.bargeIn) interruptAssistant(true);
+    };
+    r.onerror = function (e) {
+      asst.err = e.error || '';
+      if (asst.err === 'not-allowed' || asst.err === 'service-not-allowed') {
+        asst.muted = true;
+        toast('Mic ki permission do: browser ke address bar me mic allow karo.');
+      } else if (asst.err === 'network') {
+        toast('Voice input ke liye internet chahiye.');
+      }
+    };
+    r.onend = function () {
+      if (asst.rec === r) asst.rec = null;
+      if (!asst.on) return;
+      var t = (finalText || interim).trim();
+      if (t) { asst.emptyRuns = 0; handleUtterance(t); return; }
+      if (asst.state === 'speaking' || busy) return;
+      if (asst.muted || asst.err === 'not-allowed' || asst.err === 'service-not-allowed') { setState('idle'); return; }
+      asst.emptyRuns++;
+      if (asst.emptyRuns > 6) { setState('idle', 'Kaafi der se kuch nahi suna. Dabao aur bolo.'); return; }
+      setTimeout(listen, 250);
+    };
+    try { r.start(); } catch (err) { asst.rec = null; setState('idle'); }
+  }
+
+  function interruptAssistant(keepListening) {
+    stopSpeak();
+    asst.speaker = null;
+    if (busy) detach();
+    if (!keepListening) { stopListening(); }
+    if (!keepListening) setTimeout(listen, 150);
+    else setState('listening');
+  }
+
+  function handleUtterance(text) {
+    text = String(text || '').trim();
+    if (!text || !asst.on) return;
+    if (asst.state === 'speaking' || busy || tts.speaker) interruptAssistant(true);
+    stopListening();
+    $('asCaption').textContent = text;
+    $('asReply').textContent = '';
+    setState('thinking');
+    send(text);
+    if (settings.bargeIn) setTimeout(function () { if (asst.on && busy) listen(); }, 300);
+  }
+
+  function startAssistant() {
+    if (!activeKey()) {
+      toast('Pehle Settings me API key daalo.');
+      openSettings();
+      return;
+    }
+    stopSpeak();
+    newChat();
+    asst.on = true;
+    asst.muted = false;
+    asst.emptyRuns = 0;
+    $('assistant').hidden = false;
+    document.body.classList.add('noscroll');
+    $('asCaption').textContent = '';
+    $('asReply').textContent = '';
+    $('asModel').textContent = activeModel();
+    try {
+      if (navigator.wakeLock && navigator.wakeLock.request) {
+        navigator.wakeLock.request('screen').then(function (w) { asst.wake = w; }, function () { /* ignore */ });
+      }
+    } catch (e) { /* ignore */ }
+    if (SR) listen();
+    else setState('idle', 'Is browser me mic nahi hai — neeche type karke bolo');
+  }
+
+  function endAssistant() {
+    asst.on = false;
+    stopListening();
+    stopSpeak();
+    asst.speaker = null;
+    if (busy) detach();
+    $('assistant').hidden = true;
+    document.body.classList.remove('noscroll');
+    try { if (asst.wake) { asst.wake.release(); asst.wake = null; } } catch (e) { /* ignore */ }
+    setState('idle');
+    renderMessages();
+    renderSidebar();
+  }
+
+  $('openAssistant').addEventListener('click', startAssistant);
+  $('openAssistant2').addEventListener('click', startAssistant);
+  $('asClose').addEventListener('click', endAssistant);
+  $('orb').addEventListener('click', function () {
+    if (!asst.on) return;
+    if (asst.state === 'speaking' || asst.state === 'thinking') { interruptAssistant(false); return; }
+    if (asst.state === 'idle') { asst.muted = false; asst.emptyRuns = 0; listen(); return; }
+    if (asst.state === 'listening' && asst.rec) { try { asst.rec.stop(); } catch (e) { /* ignore */ } }
+  });
+  $('asMute').addEventListener('click', function () {
+    asst.muted = !asst.muted;
+    $('asMute').classList.toggle('on', asst.muted);
+    $('asMute').textContent = asst.muted ? 'Mic band hai' : 'Mic chalu hai';
+    if (asst.muted) { stopListening(); if (asst.state === 'listening') setState('idle'); }
+    else if (asst.state === 'idle') { asst.emptyRuns = 0; listen(); }
+  });
+  $('asTypeForm').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var v = $('asType').value.trim();
+    if (!v) return;
+    $('asType').value = '';
+    handleUtterance(v);
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && asst.on && !$('settings').open) endAssistant();
+  });
+
+  /* due reminders after reload */
+  data.reminders.forEach(function (r) {
+    if (!r.fired && r.at < Date.now() && Date.now() - r.at > 12 * 3600 * 1000) { r.fired = true; }
+  });
+  saveData();
+  data.reminders.forEach(scheduleReminder);
 
   /* ---------- voice input (mic) ---------- */
   var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -1274,6 +1909,8 @@
     $('modeFast').setAttribute('aria-pressed', String(isFast()));
     $('modeAcc').setAttribute('aria-pressed', String(!isFast()));
     els.modelBadge.textContent = activeModel();
+    if ($('asModel')) $('asModel').textContent = activeModel();
+    if ($('asFast')) { $('asFast').classList.toggle('on', isFast()); $('asAcc').classList.toggle('on', !isFast()); }
   }
   function setMode(m) {
     settings.mode = m === 'fast' ? 'fast' : 'accurate';
@@ -1282,6 +1919,8 @@
   }
   $('modeFast').addEventListener('click', function () { setMode('fast'); });
   $('modeAcc').addEventListener('click', function () { setMode('accurate'); });
+  $('asFast').addEventListener('click', function () { setMode('fast'); });
+  $('asAcc').addEventListener('click', function () { setMode('accurate'); });
   $('micBtn').addEventListener('click', toggleMic);
 
   /* ---------- jump to bottom ---------- */
@@ -1342,6 +1981,7 @@
   /* ---------- boot ---------- */
   applyTheme();
   renderMode();
+  renderTasks();
   updateSendBtn();
   renderSidebar();
   renderMessages();

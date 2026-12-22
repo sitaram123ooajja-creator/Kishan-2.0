@@ -21,6 +21,14 @@ Pure browser me chalti hai — koi server ya build step nahi chahiye.
 6. **App install:** Chrome menu (⋮) → *Install app / Add to Home screen*, ya website ke Settings me **App install karo** button. iPhone par Safari → Share → *Add to Home Screen*.
 7. Website kholo → **Settings** me apni **Anthropic API key** daalo → Save. Bas, shuru!
 
+## Voice assistant (hands-free baat-cheet)
+- Sidebar me **Voice assistant** (ya upar **Assistant** button) dabao. Bolo, wo sunta hai, soch kar jawab bolta hai, phir dobara sunne lagta hai. Jawab pehle vaakya se hi bolna shuru ho jata hai, isliye tez lagta hai.
+- Orb dabao to bolte hue jawab ruk jata hai. Mic na ho (ya Firefox ho) to neeche type karke bol sakte ho.
+- **Natural awaaz ke liye:** Settings → Awaaz → engine **Gemini AI voice** (Gemini key chahiye) ya **ElevenLabs** (apni cloned awaaz). Browser engine me Edge ki "Natural/Online" voices ya Chrome ki Google voices sabse achhi lagti hain.
+- **Tasks jo wo kar sakta hai:** timer, reminder, note, to-do (jodna/poora karna), website kholne ka button, Google search ka button, call ka button, WhatsApp ka button. Sab "Mere kaam" panel me dikhta hai.
+- Call/WhatsApp/website sirf ek button taiyar karte hain, aapke tap karne par hi khulte hain. Wo khud message ya call nahi karta.
+- Reminder aur timer tabhi bajte hain jab ye app/tab khula ho (background push server nahi hai).
+
 ## Awaaz: jawab sunna aur bolkar likhna
 - Har jawab ke neeche **Suno** button hai (dubara dabao to **Roko**). Settings me "Jawab aate hi apne aap padh kar sunao" on kar sakte ho.
 - Mic button se bolkar likho (Chrome/Edge/Safari, internet chahiye). Bhasha Settings → Awaaz me chuno.
